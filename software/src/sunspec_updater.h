@@ -80,6 +80,7 @@ private:
 		ReadPhaseData, // Model 701 only, see readPhaseData
 		ReadTrackerData,
 		WritePowerLimit,
+		DetectLimiter,
 		Idle
 	};
 
@@ -121,6 +122,9 @@ private:
 	bool mWritePowerLimitRequested;
 	static QList<SunspecUpdater*> mUpdaters; // to keep track of inverters we have a connection with
 	BaseLimiter *mLimiter;
+	QTimer *mLimiterRedetectTimer;
+	bool mLimiterRedetectRequested;
+	bool mLimiterActive;
 };
 
 class FroniusSunspecUpdater : public SunspecUpdater

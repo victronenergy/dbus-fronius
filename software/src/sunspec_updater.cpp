@@ -14,6 +14,8 @@
 
 QList<SunspecUpdater*> SunspecUpdater::mUpdaters;
 
+static const int LimiterRedetectInterval = 5 * 60 * 1000; // ms
+
 SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, InverterSettings *settings, Settings *globalSettings, QObject *parent):
 	QObject(parent),
 	mInverter(inverter),
@@ -27,7 +29,10 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	mPowerLimitPct(1.0),
 	mRetryCount(0),
 	mWritePowerLimitRequested(false),
-	mLimiter(limiter)
+	mLimiter(limiter),
+	mLimiterRedetectTimer(new QTimer(this)),
+	mLimiterRedetectRequested(false),
+	mLimiterActive(false)
 {
 	Q_ASSERT(inverter != 0);
 	connectModbusClient();
@@ -40,6 +45,13 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	connect(mTimer, SIGNAL(timeout()), this, SLOT(onTimer()));
 	mPowerLimitTimer->setSingleShot(true);
 	connect(mPowerLimitTimer, SIGNAL(timeout()), this, SLOT(onPowerLimitExpired()));
+	// Periodically redo limiter detection. Support may only become available
+	// some time after startup (SMA), detection may fail due to a transient
+	// error (SolarEdge), or support may disappear while running.
+	mLimiterRedetectTimer->setInterval(LimiterRedetectInterval);
+	connect(mLimiterRedetectTimer, &QTimer::timeout, this, [this]() {
+		mLimiterRedetectRequested = true;
+	});
 	connect(mSettings, SIGNAL(phaseChanged()), this, SLOT(onPhaseChanged()));
 	connect(mGlobalSettings, SIGNAL(powerLimitTimeoutChanged()),
 		this, SLOT(onPowerLimitTimeoutChanged()));
@@ -106,6 +118,9 @@ void SunspecUpdater::startNextAction(ModbusState state)
 		}
 		break;
 	}
+	case DetectLimiter:
+		mLimiter->onConnected(mModbusClient);
+		break;
 	case Idle:
 		startIdleTimer();
 		break;
@@ -299,7 +314,11 @@ void SunspecUpdater::onConnected()
 		disconnect(mLimiter, SIGNAL(initialised(bool)), 0, 0);
 		connect(mLimiter, SIGNAL(detected(bool)), this, SLOT(onLimiterDetected(bool)));
 		connect(mLimiter, SIGNAL(initialised(bool)), this, SLOT(onLimiterInitialised(bool)));
-		mLimiter->onConnected(mModbusClient);
+		// A new connection always does a full detection
+		mLimiterActive = false;
+		mLimiterRedetectRequested = false;
+		mLimiterRedetectTimer->start();
+		startNextAction(DetectLimiter);
 	} else {
 		startNextAction(ReadPowerAndVoltage);
 	}
@@ -307,6 +326,12 @@ void SunspecUpdater::onConnected()
 
 void SunspecUpdater::onLimiterDetected(bool success)
 {
+	if (success && mLimiterActive) {
+		// Periodic redetection, nothing changed. Leave the limiter alone.
+		startNextAction(ReadPowerAndVoltage);
+		return;
+	}
+
 	if (success) {
 		const DeviceInfo &deviceInfo = mInverter->deviceInfo();
 		if (deviceInfo.deviceType != 0 || // fronius
@@ -325,6 +350,9 @@ void SunspecUpdater::onLimiterDetected(bool success)
 			}
 		}
 	} else {
+		if (mLimiterActive)
+			qWarning() << "Power limiting no longer available on" << mInverter->location();
+		mLimiterActive = false;
 		mSettings->setLimiterSupported(LimiterDisabled);
 		mInverter->setPowerLimit(qQNaN());
 		startNextAction(ReadPowerAndVoltage);
@@ -334,7 +362,9 @@ void SunspecUpdater::onLimiterDetected(bool success)
 void SunspecUpdater::onLimiterInitialised(bool success)
 {
 	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
+	mLimiterActive = success;
 	if (success) {
+		qInfo() << "Power limiting available on" << mInverter->location();
 		mInverter->setPowerLimit(deviceInfo.maxPower);
 	} else {
 		mInverter->setPowerLimit(qQNaN());
@@ -350,6 +380,7 @@ void SunspecUpdater::onEnableLimiterChanged()
 			mLimiter->initialize();
 		}
 	} else {
+		mLimiterActive = false;
 		resetPowerLimit();
 		mInverter->setPowerLimit(qQNaN());
 		mPowerLimitTimer->stop(); // Cancel any pending timeouts
@@ -365,10 +396,14 @@ void SunspecUpdater::onDisconnected()
 void SunspecUpdater::onTimer()
 {
 	Q_ASSERT(!mTimer->isActive());
-	if (mModbusClient->isConnected())
-		startNextAction(mCurrentState == Idle ? ReadPowerAndVoltage : mCurrentState);
-	else
+	if (!mModbusClient->isConnected()) {
 		mModbusClient->connectToServer(mInverter->hostName(), mInverter->modbusPort());
+	} else if (mCurrentState == Idle && mLimiterRedetectRequested) {
+		mLimiterRedetectRequested = false;
+		startNextAction(DetectLimiter);
+	} else {
+		startNextAction(mCurrentState == Idle ? ReadPowerAndVoltage : mCurrentState);
+	}
 }
 
 void SunspecUpdater::onPowerLimitExpired()
