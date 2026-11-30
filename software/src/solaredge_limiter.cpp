@@ -90,6 +90,8 @@ void SolarEdgeLimiter::initialize()
 
 void SolarEdgeLimiter::initLimiter()
 {
+	// Discard leftovers from a previous attempt that failed midway
+	mCommands.clear();
 	mCommands.append({ActivePowerRampUpRate,     toWords(static_cast<float>(100))});
 	mCommands.append({ActivePowerRampDownRate,   toWords(static_cast<float>(100))});
 	mCommands.append({ActivePowerRampUpRate,     toWords(static_cast<float>(-1))});
