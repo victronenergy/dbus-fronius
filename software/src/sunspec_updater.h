@@ -106,6 +106,8 @@ private:
 
 	bool handleModbusError(ModbusReply *reply);
 
+	bool takePendingReply(ModbusReply *reply);
+
 	void handleError();
 
 	Inverter *mInverter;
@@ -116,6 +118,8 @@ private:
 	QTimer *mPowerLimitTimer;
 	DataProcessor *mDataProcessor;
 	ModbusState mCurrentState;
+	// The request the state machine is waiting for, see takePendingReply
+	ModbusReply *mPendingReply;
 	double mPowerLimitPct;
 	int mRetryCount;
 	bool mWritePowerLimitRequested;

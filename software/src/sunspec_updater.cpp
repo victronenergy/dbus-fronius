@@ -24,6 +24,7 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	mPowerLimitTimer(new QTimer(this)),
 	mDataProcessor(new DataProcessor(inverter, settings, this)),
 	mCurrentState(Idle),
+	mPendingReply(nullptr),
 	mPowerLimitPct(1.0),
 	mRetryCount(0),
 	mWritePowerLimitRequested(false),
@@ -84,6 +85,7 @@ static quint16 trackerReadCount(int numberOfTrackers)
 void SunspecUpdater::startNextAction(ModbusState state)
 {
 	mCurrentState = state;
+	mPendingReply = nullptr;
 	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
 	switch (mCurrentState) {
 	case ReadPowerAndVoltage:
@@ -156,7 +158,24 @@ void SunspecUpdater::readHoldingRegisters(quint16 startRegister, quint16 count)
 {
 	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
 	ModbusReply *reply = mModbusClient->readHoldingRegisters(deviceInfo.networkId, startRegister, count);
+	mPendingReply = reply;
 	connect(reply, SIGNAL(finished()), this, SLOT(onReadCompleted()));
+}
+
+// The state machine interprets a reply according to mCurrentState, and every
+// completed request starts the next one, so there must never be more than one
+// request in flight. Should a reply arrive that is not the one we are waiting
+// for, drop it, so that a second chain of requests dies out instead of having
+// its replies parsed as something else.
+bool SunspecUpdater::takePendingReply(ModbusReply *reply)
+{
+	if (reply != mPendingReply) {
+		qWarning() << "Dropping unexpected modbus reply from" << mInverter->location()
+			<< "in state" << mCurrentState;
+		return false;
+	}
+	mPendingReply = nullptr;
+	return true;
 }
 
 bool SunspecUpdater::handleModbusError(ModbusReply *reply)
@@ -185,6 +204,8 @@ void SunspecUpdater::onReadCompleted()
 {
 	ModbusReply *reply = static_cast<ModbusReply *>(sender());
 	reply->deleteLater();
+	if (!takePendingReply(reply))
+		return;
 	if (!handleModbusError(reply))
 		return;
 
@@ -270,6 +291,8 @@ void SunspecUpdater::onWriteCompleted()
 {
 	ModbusReply *reply = static_cast<ModbusReply *>(sender());
 	reply->deleteLater();
+	if (!takePendingReply(reply))
+		return;
 	startNextAction(ReadPowerAndVoltage);
 }
 
@@ -432,6 +455,7 @@ bool SunspecUpdater::writePowerLimit(double powerLimitPct)
 	if (!mLimiter)
 		return false;
 	ModbusReply *reply = mLimiter->writePowerLimit(powerLimitPct);
+	mPendingReply = reply;
 	connect(reply, SIGNAL(finished()), this, SLOT(onWriteCompleted()));
 	return true;
 }
@@ -445,6 +469,7 @@ bool SunspecUpdater::resetPowerLimit()
 	if (reply == 0)
 		return false;
 
+	mPendingReply = reply;
 	connect(reply, SIGNAL(finished()), this, SLOT(onWriteCompleted()));
 	return true;
 }
