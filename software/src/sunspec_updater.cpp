@@ -30,6 +30,7 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	mPowerLimitPct(1.0),
 	mRetryCount(0),
 	mWritePowerLimitRequested(false),
+	mResetPowerLimitRequested(false),
 	mLimiter(limiter),
 	mLimiterRedetectTimer(new QTimer(this)),
 	mLimiterRedetectRequested(false),
@@ -120,6 +121,10 @@ void SunspecUpdater::startNextAction(ModbusState state)
 		}
 		break;
 	}
+	case ResetPowerLimit:
+		if (!resetPowerLimit())
+			startNextAction(ReadPowerAndVoltage);
+		break;
 	case DetectLimiter:
 		mLimiter->onConnected(mModbusClient);
 		break;
@@ -130,6 +135,38 @@ void SunspecUpdater::startNextAction(ModbusState state)
 		Q_ASSERT(false);
 		break;
 	}
+}
+
+// After reading all data, write or reset the power limit if requested, or
+// else go idle.
+SunspecUpdater::ModbusState SunspecUpdater::nextStateAfterRead()
+{
+	ModbusState state = Idle;
+	if (mResetPowerLimitRequested)
+		state = ResetPowerLimit;
+	else if (mWritePowerLimitRequested)
+		state = WritePowerLimit;
+	mResetPowerLimitRequested = false;
+	mWritePowerLimitRequested = false;
+	return state;
+}
+
+// Every request must go through the state machine, which has at most one
+// request in flight. When it is waiting for its timer, no request is in
+// flight, so it can be cut short: start the given action right away when idle,
+// or retry the current one after an error, in which case the action is taken
+// up by nextStateAfterRead. Returns true if the action was started.
+bool SunspecUpdater::startActionIfIdle(ModbusState state)
+{
+	if (!mTimer->isActive() || !mModbusClient->isConnected())
+		return false;
+	mTimer->stop();
+	if (mCurrentState == Idle) {
+		startNextAction(state);
+		return true;
+	}
+	startNextAction(mCurrentState);
+	return false;
 }
 
 void SunspecUpdater::startIdleTimer()
@@ -256,8 +293,7 @@ void SunspecUpdater::onReadCompleted()
 			break;
 		}
 
-		nextState = mWritePowerLimitRequested ? WritePowerLimit : Idle;
-		mWritePowerLimitRequested = false;
+		nextState = nextStateAfterRead();
 		break;
 	}
 	case ReadPhaseData:
@@ -273,8 +309,7 @@ void SunspecUpdater::onReadCompleted()
 			break;
 		}
 
-		nextState = mWritePowerLimitRequested ? WritePowerLimit : Idle;
-		mWritePowerLimitRequested = false;
+		nextState = nextStateAfterRead();
 		break;
 	}
 	case ReadTrackerData:
@@ -290,8 +325,7 @@ void SunspecUpdater::onReadCompleted()
 					getScaledValue(values, 20 * i + 18, 1, TrackerPowerScaleOffset, false));
 			}
 		}
-		nextState = mWritePowerLimitRequested ? WritePowerLimit : Idle;
-		mWritePowerLimitRequested = false;
+		nextState = nextStateAfterRead();
 		break;
 	}
 	default:
@@ -318,15 +352,10 @@ void SunspecUpdater::onPowerLimitRequested(double value)
 	if (!qIsFinite(mInverter->powerLimit()))
 		return;
 	mPowerLimitPct = qBound(0.0, value / deviceInfo.maxPower, 1.0);
-	if (mTimer->isActive()) {
-		mTimer->stop();
-		if (mCurrentState == Idle) {
-			startNextAction(WritePowerLimit);
-			return; // Skip setting of mWritePowerLimitRequested
-		}
-		startNextAction(mCurrentState);
-	}
-	mWritePowerLimitRequested = true;
+	// A new limit supersedes a pending reset
+	mResetPowerLimitRequested = false;
+	if (!startActionIfIdle(WritePowerLimit))
+		mWritePowerLimitRequested = true;
 }
 
 void SunspecUpdater::onConnected()
@@ -399,12 +428,15 @@ void SunspecUpdater::onLimiterInitialised(bool success)
 void SunspecUpdater::onEnableLimiterChanged()
 {
 	if (mSettings->enableLimiter()) {
-		if (mLimiter) {
-			mLimiter->initialize();
-		}
+		// Initialising the limiter sends requests, so leave that to the state
+		// machine. Redetection initialises it, since mLimiterActive is false.
+		if (mLimiter)
+			mLimiterRedetectRequested = true;
 	} else {
 		mLimiterActive = false;
-		resetPowerLimit();
+		mWritePowerLimitRequested = false;
+		if (!startActionIfIdle(ResetPowerLimit))
+			mResetPowerLimitRequested = true;
 		mInverter->setPowerLimit(qQNaN());
 		mPowerLimitTimer->stop(); // Cancel any pending timeouts
 	}
@@ -434,7 +466,9 @@ void SunspecUpdater::onPowerLimitExpired()
 	// Cancel limiter by resetting WMaxLim_Ena to zero.  Depending on the
 	// PV-inverter and its configuration, this will either cause it to go to
 	// full power, or to go to zero.
-	resetPowerLimit();
+	mWritePowerLimitRequested = false;
+	if (!startActionIfIdle(ResetPowerLimit))
+		mResetPowerLimitRequested = true;
 	mInverter->setPowerLimit(mInverter->deviceInfo().maxPower);
 }
 

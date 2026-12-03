@@ -80,6 +80,7 @@ private:
 		ReadPhaseData, // Model 701 only, see readPhaseData
 		ReadTrackerData,
 		WritePowerLimit,
+		ResetPowerLimit,
 		DetectLimiter,
 		Idle
 	};
@@ -103,6 +104,10 @@ private:
 
 	void startNextAction(ModbusState state);
 
+	ModbusState nextStateAfterRead();
+
+	bool startActionIfIdle(ModbusState state);
+
 	void startIdleTimer();
 
 	bool handleModbusError(ModbusReply *reply);
@@ -124,6 +129,7 @@ private:
 	double mPowerLimitPct;
 	int mRetryCount;
 	bool mWritePowerLimitRequested;
+	bool mResetPowerLimitRequested;
 	static QList<SunspecUpdater*> mUpdaters; // to keep track of inverters we have a connection with
 	BaseLimiter *mLimiter;
 	QTimer *mLimiterRedetectTimer;
