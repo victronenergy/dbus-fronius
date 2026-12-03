@@ -24,10 +24,15 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	mModbusClient(new ModbusTcpClient(this)),
 	mTimer(new QTimer(this)),
 	mPowerLimitTimer(new QTimer(this)),
+	mPowerLimitRefreshTimer(new QTimer(this)),
 	mDataProcessor(new DataProcessor(inverter, settings, this)),
 	mCurrentState(Idle),
 	mPendingReply(nullptr),
 	mPowerLimitPct(1.0),
+	mAcPowerLimitPct(qQNaN()),
+	mPowerGuard(new PowerGuard(inverter->root())),
+	mPowerGuardVoltage(230.0),
+	mLimiting(false),
 	mRetryCount(0),
 	mWritePowerLimitRequested(false),
 	mResetPowerLimitRequested(false),
@@ -47,6 +52,8 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	connect(mTimer, SIGNAL(timeout()), this, SLOT(onTimer()));
 	mPowerLimitTimer->setSingleShot(true);
 	connect(mPowerLimitTimer, SIGNAL(timeout()), this, SLOT(onPowerLimitExpired()));
+	mPowerLimitRefreshTimer->setSingleShot(true);
+	connect(mPowerLimitRefreshTimer, SIGNAL(timeout()), this, SLOT(onPowerLimitRefresh()));
 	// Periodically redo limiter detection. Support may only become available
 	// some time after startup (SMA), detection may fail due to a transient
 	// error (SolarEdge), or support may disappear while running.
@@ -115,7 +122,7 @@ void SunspecUpdater::startNextAction(ModbusState state)
 	{
 		if (writePowerLimit(mPowerLimitPct)) {
 			mInverter->setPowerLimit(mPowerLimitPct * deviceInfo.maxPower);
-			mPowerLimitTimer->start();
+			mPowerLimitRefreshTimer->start();
 		} else {
 			startNextAction(ReadPowerAndVoltage);
 		}
@@ -141,6 +148,15 @@ void SunspecUpdater::startNextAction(ModbusState state)
 // else go idle.
 SunspecUpdater::ModbusState SunspecUpdater::nextStateAfterRead()
 {
+	// The limit derived from PowerGuard current limits depends on the
+	// measured voltage. Rewrite it if it drifted away from what was written.
+	if (mLimiting && !mWritePowerLimitRequested) {
+		double pct = effectivePowerLimitPct();
+		if (qIsFinite(pct) && qAbs(pct - mPowerLimitPct) > 0.01) {
+			mPowerLimitPct = pct;
+			mWritePowerLimitRequested = true;
+		}
+	}
 	ModbusState state = Idle;
 	if (mResetPowerLimitRequested)
 		state = ResetPowerLimit;
@@ -351,7 +367,147 @@ void SunspecUpdater::onPowerLimitRequested(double value)
 	// An invalid power limit means that power limiting is not supported. So we ignore the request.
 	if (!qIsFinite(mInverter->powerLimit()))
 		return;
-	mPowerLimitPct = qBound(0.0, value / deviceInfo.maxPower, 1.0);
+	mAcPowerLimitPct = qBound(0.0, value / deviceInfo.maxPower, 1.0);
+	mPowerLimitTimer->start();
+	applyPowerLimit();
+}
+
+// A PowerGuard limit must be -1 (not set) or non-negative.
+static bool isValidPowerGuardLimit(double limit)
+{
+	return qIsFinite(limit) && (limit >= 0 || limit == PowerGuard::LIMIT_UNSET);
+}
+
+// Called when PowerGuard writes one of the production paths, with the limits
+// as they will be after the write.
+bool SunspecUpdater::onPowerGuardChange(const PowerGuard::Limits &proposed)
+{
+	if (!isValidPowerGuardLimit(proposed.power))
+		return false;
+	for (double current: proposed.current) {
+		if (!isValidPowerGuardLimit(current))
+			return false;
+	}
+	mPowerGuardLimits = proposed;
+	applyPowerLimit();
+	return true;
+}
+
+// Publishes the production part of the PowerGuard API while power limiting is
+// available, and removes it otherwise. Limits already set are kept when it is
+// published again, eg when the limiter is initialised again after a
+// reconnect.
+void SunspecUpdater::setPowerGuardSupported(bool supported)
+{
+	PowerGuard::Config config;
+	if (supported) {
+		config.production.phaseCount = 3;
+		config.production.onChange = [this](PowerGuard::Direction, PowerGuard::Field,
+				const PowerGuard::Limits &proposed) {
+			return onPowerGuardChange(proposed);
+		};
+	} else {
+		mPowerGuardLimits = PowerGuard::Limits();
+	}
+	mPowerGuard->configure(config);
+}
+
+// Returns NaN for a PowerGuard limit that is not set (-1).
+static double powerGuardLimit(double value)
+{
+	return value >= 0 ? value : qQNaN();
+}
+
+double SunspecUpdater::powerGuardLimitPct()
+{
+	if (!mPowerGuardLimits.active)
+		return qQNaN();
+
+	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
+	if (!(deviceInfo.maxPower > 0))
+		return qQNaN();
+
+	double limit = powerGuardLimit(mPowerGuardLimits.power);
+
+	// The phases this inverter feeds into.
+	QList<InverterPhase> phases;
+	if (deviceInfo.phaseCount > 1) {
+		for (int i=0; i<deviceInfo.phaseCount && i<3; ++i)
+			phases.append(static_cast<InverterPhase>(PhaseL1 + i));
+	} else if (mSettings->phase() == MultiPhase) {
+		// Single phase inverter in a split-phase system
+		phases << PhaseL1 << PhaseL2;
+	} else {
+		phases << mSettings->phase();
+	}
+
+	// A PV-inverter feeds all its phases equally, so the lowest current limit
+	// applies to all of them.
+	double current = qQNaN();
+	double voltage = 0;
+	int voltageCount = 0;
+	foreach (InverterPhase phase, phases) {
+		double c = powerGuardLimit(mPowerGuardLimits.current[phase - PhaseL1]);
+		if (qIsFinite(c) && !(c >= current))
+			current = c;
+		double v = mInverter->getPowerInfo(phase)->voltage();
+		if (qIsFinite(v) && v > 0) {
+			voltage += v;
+			++voltageCount;
+		}
+	}
+
+	if (qIsFinite(current)) {
+		// Without a measured voltage (eg at night), use the last known one.
+		if (voltageCount > 0)
+			mPowerGuardVoltage = voltage / voltageCount;
+		double p = current * mPowerGuardVoltage * phases.size();
+		if (!(p >= limit))
+			limit = p;
+	}
+
+	if (!qIsFinite(limit))
+		return qQNaN();
+	return qBound(0.0, limit / deviceInfo.maxPower, 1.0);
+}
+
+double SunspecUpdater::effectivePowerLimitPct()
+{
+	double pct = powerGuardLimitPct();
+	if (qIsFinite(mAcPowerLimitPct) && !(pct <= mAcPowerLimitPct))
+		pct = mAcPowerLimitPct;
+	return pct;
+}
+
+void SunspecUpdater::applyPowerLimit()
+{
+	// An invalid power limit means that power limiting is not supported.
+	if (!qIsFinite(mInverter->powerLimit()))
+		return;
+
+	double pct = effectivePowerLimitPct();
+	if (!qIsFinite(pct)) {
+		if (mLimiting) {
+			// Cancel limiter by resetting WMaxLim_Ena to zero.  Depending
+			// on the PV-inverter and its configuration, this will either
+			// cause it to go to full power, or to go to zero.
+			mLimiting = false;
+			mWritePowerLimitRequested = false;
+			mPowerLimitRefreshTimer->stop();
+			if (!startActionIfIdle(ResetPowerLimit))
+				mResetPowerLimitRequested = true;
+			mInverter->setPowerLimit(mInverter->deviceInfo().maxPower);
+		}
+		return;
+	}
+
+	mLimiting = true;
+	mPowerLimitPct = pct;
+	requestPowerLimitWrite();
+}
+
+void SunspecUpdater::requestPowerLimitWrite()
+{
 	// A new limit supersedes a pending reset
 	mResetPowerLimitRequested = false;
 	if (!startActionIfIdle(WritePowerLimit))
@@ -397,7 +553,9 @@ void SunspecUpdater::onLimiterDetected(bool success)
 			if (mSettings->enableLimiter()) {
 				mLimiter->initialize();
 			} else {
+				clearPowerLimit();
 				mInverter->setPowerLimit(qQNaN());
+				setPowerGuardSupported(false);
 				startNextAction(ReadPowerAndVoltage);
 			}
 		}
@@ -406,7 +564,9 @@ void SunspecUpdater::onLimiterDetected(bool success)
 			qWarning() << "Power limiting no longer available on" << mInverter->location();
 		mLimiterActive = false;
 		mSettings->setLimiterSupported(LimiterDisabled);
+		clearPowerLimit();
 		mInverter->setPowerLimit(qQNaN());
+		setPowerGuardSupported(false);
 		startNextAction(ReadPowerAndVoltage);
 	}
 }
@@ -417,9 +577,16 @@ void SunspecUpdater::onLimiterInitialised(bool success)
 	mLimiterActive = success;
 	if (success) {
 		qInfo() << "Power limiting available on" << mInverter->location();
+		// The limiter was just (re)initialised, the inverter is not
+		// limited. Reapply any limit that is still in force.
+		mLimiting = false;
 		mInverter->setPowerLimit(deviceInfo.maxPower);
+		setPowerGuardSupported(true);
+		applyPowerLimit();
 	} else {
+		clearPowerLimit();
 		mInverter->setPowerLimit(qQNaN());
+		setPowerGuardSupported(false);
 	}
 
 	startNextAction(ReadPowerAndVoltage);
@@ -438,7 +605,8 @@ void SunspecUpdater::onEnableLimiterChanged()
 		if (!startActionIfIdle(ResetPowerLimit))
 			mResetPowerLimitRequested = true;
 		mInverter->setPowerLimit(qQNaN());
-		mPowerLimitTimer->stop(); // Cancel any pending timeouts
+		setPowerGuardSupported(false);
+		clearPowerLimit(); // Cancel any pending timeouts
 	}
 }
 
@@ -463,13 +631,27 @@ void SunspecUpdater::onTimer()
 
 void SunspecUpdater::onPowerLimitExpired()
 {
-	// Cancel limiter by resetting WMaxLim_Ena to zero.  Depending on the
-	// PV-inverter and its configuration, this will either cause it to go to
-	// full power, or to go to zero.
+	// The limit on /Ac/PowerLimit expired. A PowerGuard limit, if any,
+	// remains in force.
+	mAcPowerLimitPct = qQNaN();
+	applyPowerLimit();
+}
+
+void SunspecUpdater::onPowerLimitRefresh()
+{
+	// Rewrite the limit before the inverter-side timeout reverts it. A
+	// PowerGuard limit does not expire.
+	if (mLimiting)
+		applyPowerLimit();
+}
+
+void SunspecUpdater::clearPowerLimit()
+{
+	mLimiting = false;
 	mWritePowerLimitRequested = false;
-	if (!startActionIfIdle(ResetPowerLimit))
-		mResetPowerLimitRequested = true;
-	mInverter->setPowerLimit(mInverter->deviceInfo().maxPower);
+	mAcPowerLimitPct = qQNaN();
+	mPowerLimitTimer->stop();
+	mPowerLimitRefreshTimer->stop();
 }
 
 void SunspecUpdater::onPowerLimitTimeoutChanged()
@@ -480,6 +662,7 @@ void SunspecUpdater::onPowerLimitTimeoutChanged()
 	// The programmatic reset fires halfway before the inverter-side timeout,
 	// so the inverter-side timeout only acts as a backup.
 	mPowerLimitTimer->setInterval((timeout/2) * 1000);
+	mPowerLimitRefreshTimer->setInterval((timeout/2) * 1000);
 }
 
 void SunspecUpdater::onPhaseChanged()

@@ -76,7 +76,10 @@ void VeService::onRootDestroyed()
 
 void VeService::removeFromItems(VeQItem *item)
 {
-	static_cast<VeProducerItem *>(item)->removeService(this);
+	// Not all items are ours, eg the PowerGuard paths.
+	VeProducerItem *producerItem = qobject_cast<VeProducerItem *>(item);
+	if (producerItem != 0)
+		producerItem->removeService(this);
 	for (int i=0;;++i) {
 		VeQItem *child = item->itemChild(i);
 		if (child == 0)

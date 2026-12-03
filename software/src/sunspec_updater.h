@@ -5,6 +5,8 @@
 #include <QList>
 #include <QAbstractSocket>
 #include <QString>
+#include <memory>
+#include "powerguard.hpp"
 
 class DataProcessor;
 class Inverter;
@@ -52,6 +54,8 @@ private slots:
 	void onTimer();
 
 	void onPowerLimitExpired();
+
+	void onPowerLimitRefresh();
 
 	void onPhaseChanged();
 
@@ -102,6 +106,20 @@ private:
 
 	bool resetPowerLimit();
 
+	bool onPowerGuardChange(const PowerGuard::Limits &proposed);
+
+	void setPowerGuardSupported(bool supported);
+
+	double powerGuardLimitPct();
+
+	double effectivePowerLimitPct();
+
+	void applyPowerLimit();
+
+	void requestPowerLimitWrite();
+
+	void clearPowerLimit();
+
 	void connectModbusClient();
 
 	void startNextAction(ModbusState state);
@@ -123,12 +141,18 @@ private:
 	Settings *mGlobalSettings;
 	ModbusTcpClient *mModbusClient;
 	QTimer *mTimer;
-	QTimer *mPowerLimitTimer;
+	QTimer *mPowerLimitTimer; // Expiry of the limit requested on /Ac/PowerLimit
+	QTimer *mPowerLimitRefreshTimer; // Rewrites the limit before the inverter reverts it
 	DataProcessor *mDataProcessor;
 	ModbusState mCurrentState;
 	// The request the state machine is waiting for, see takePendingReply
 	ModbusReply *mPendingReply;
-	double mPowerLimitPct;
+	double mPowerLimitPct; // The limit written to the inverter
+	double mAcPowerLimitPct; // The limit requested on /Ac/PowerLimit, NaN if none
+	std::unique_ptr<PowerGuard> mPowerGuard; // The /PowerGuard/Production/... paths
+	PowerGuard::Limits mPowerGuardLimits; // The production limits accepted on D-Bus
+	double mPowerGuardVoltage; // Last known average voltage, for current limits
+	bool mLimiting; // True if a limit was written and not reset since
 	int mRetryCount;
 	bool mWritePowerLimitRequested;
 	bool mResetPowerLimitRequested;
