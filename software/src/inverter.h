@@ -81,6 +81,22 @@ public:
 
 	void setPowerLimit(double p);
 
+	/*!
+	 * Sets whether the production part of the PowerGuard API is available.
+	 * When it becomes available, Active is set to 0 and the limits to -1
+	 * (not set). When not available, all paths are invalid.
+	 */
+	void setPowerGuardSupported(bool supported);
+
+	/// True if /PowerGuard/Production/Active is set to 1.
+	bool powerGuardActive() const;
+
+	/// The PowerGuard production power limit in W, or NaN if not set (-1).
+	double powerGuardPower() const;
+
+	/// The PowerGuard production current limit for a phase in A, or NaN if not set (-1).
+	double powerGuardCurrent(InverterPhase phase) const;
+
 	int handleSetValue(VeQItem *item, const QVariant &variant) override;
 
 	/// Returns a string describing the location ('<serial>@<ip-address>:<port>').
@@ -101,6 +117,8 @@ signals:
 
 	void powerLimitRequested(double value);
 
+	void powerGuardChanged();
+
 private:
 	void updateConnectionItem();
 
@@ -115,6 +133,9 @@ private:
 	VeQItem *mLimiterModel;
 	VeQItem *mProductName;
 	VeQItem *mConnection;
+	VeQItem *mPowerGuardActive;
+	VeQItem *mPowerGuardPower;
+	VeQItem *mPowerGuardCurrent[3];
 
 	BasicPowerInfo *mMeanPowerInfo;
 	PowerInfo *mL1PowerInfo;

@@ -19,6 +19,12 @@ Inverter::Inverter(VeQItem *root, const DeviceInfo &deviceInfo, int deviceInstan
 	mLimiterModel(createItem("Info/LimiterModel")),
 	mProductName(createItem("ProductName")),
 	mConnection(createItem("Mgmt/Connection")),
+	mPowerGuardActive(createItem("PowerGuard/Production/Active")),
+	mPowerGuardPower(createItem("PowerGuard/Production/Ac/Power")),
+	mPowerGuardCurrent{
+		createItem("PowerGuard/Production/Ac/L1/Current"),
+		createItem("PowerGuard/Production/Ac/L2/Current"),
+		createItem("PowerGuard/Production/Ac/L3/Current")},
 	mMeanPowerInfo(new BasicPowerInfo(root->itemGetOrCreate("Ac", false), this)),
 	mL1PowerInfo(new PowerInfo(root->itemGetOrCreate("Ac/L1", false), this)),
 	mL2PowerInfo(new PowerInfo(root->itemGetOrCreate("Ac/L2", false), this)),
@@ -49,6 +55,8 @@ Inverter::Inverter(VeQItem *root, const DeviceInfo &deviceInfo, int deviceInstan
 		mTrackerVoltage.append(createItem(QString("/Pv/%1/V").arg(i)));
 		mTrackerPower.append(createItem(QString("/Pv/%1/P").arg(i)));
 	}
+
+	setPowerGuardSupported(false);
 
 	updateConnectionItem();
 	root->produceValue(QVariant(), VeQItem::Synchronized);
@@ -248,8 +256,96 @@ void Inverter::setPowerLimit(double p)
 	produceDouble(mPowerLimit, p, 0, "W");
 }
 
+// The value of a PowerGuard limit that is not set.
+static const double PowerGuardNotSet = -1;
+
+void Inverter::setPowerGuardSupported(bool supported)
+{
+	if (supported) {
+		// Keep the current settings if already supported, eg when the
+		// limiter is initialised again after a reconnect.
+		if (mPowerGuardActive->getValue().isValid())
+			return;
+		produceValue(mPowerGuardActive, 0);
+		produceDouble(mPowerGuardPower, PowerGuardNotSet, 0, "W");
+		for (int i=0; i<3; ++i)
+			produceDouble(mPowerGuardCurrent[i], PowerGuardNotSet, 1, "A");
+	} else {
+		produceValue(mPowerGuardActive, QVariant());
+		produceDouble(mPowerGuardPower, qQNaN(), 0, "W");
+		for (int i=0; i<3; ++i)
+			produceDouble(mPowerGuardCurrent[i], qQNaN(), 1, "A");
+	}
+}
+
+bool Inverter::powerGuardActive() const
+{
+	return mPowerGuardActive->getValue().toInt() == 1;
+}
+
+// Returns NaN for a limit that is not set (-1) or not supported (invalid).
+static double powerGuardLimit(double value)
+{
+	return value >= 0 ? value : qQNaN();
+}
+
+double Inverter::powerGuardPower() const
+{
+	return powerGuardLimit(getDouble(mPowerGuardPower));
+}
+
+double Inverter::powerGuardCurrent(InverterPhase phase) const
+{
+	if (phase < PhaseL1 || phase > PhaseL3)
+		return qQNaN();
+	return powerGuardLimit(getDouble(mPowerGuardCurrent[phase - PhaseL1]));
+}
+
+// Parse a PowerGuard limit, which must be -1 (not set) or a non-negative
+// number.
+static bool parsePowerGuardLimit(const QVariant &variant, double &value)
+{
+	bool ok = false;
+	value = variant.toDouble(&ok);
+	return ok && qIsFinite(value) && (value >= 0 || value == PowerGuardNotSet);
+}
+
 int Inverter::handleSetValue(VeQItem *item, const QVariant &variant)
 {
+	bool isPowerGuardItem = item == mPowerGuardActive || item == mPowerGuardPower;
+	for (int i=0; i<3; ++i)
+		isPowerGuardItem = isPowerGuardItem || item == mPowerGuardCurrent[i];
+	// The PowerGuard paths are invalid if power limiting is not supported.
+	if (isPowerGuardItem && !mPowerGuardActive->getValue().isValid())
+		return 1;
+
+	if (item == mPowerGuardActive) {
+		bool ok = false;
+		int active = variant.toInt(&ok);
+		if (!ok || (active != 0 && active != 1))
+			return 1;
+		produceValue(mPowerGuardActive, active);
+		emit powerGuardChanged();
+		return 0;
+	}
+	if (item == mPowerGuardPower) {
+		double value;
+		if (!parsePowerGuardLimit(variant, value))
+			return 1;
+		produceDouble(mPowerGuardPower, value, 0, "W");
+		emit powerGuardChanged();
+		return 0;
+	}
+	for (int i=0; i<3; ++i) {
+		if (item == mPowerGuardCurrent[i]) {
+			double value;
+			if (!parsePowerGuardLimit(variant, value))
+				return 1;
+			produceDouble(mPowerGuardCurrent[i], value, 1, "A");
+			emit powerGuardChanged();
+			return 0;
+		}
+	}
 	if (item == mPowerLimit) {
 		emit powerLimitRequested(variant.toDouble());
 		return 0;
