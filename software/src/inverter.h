@@ -3,6 +3,7 @@
 
 #include <QList>
 #include "defines.h"
+#include "powerguard.hpp"
 #include "ve_service.h"
 
 class PowerInfo;
@@ -84,11 +85,11 @@ public:
 	/*!
 	 * Sets whether the production part of the PowerGuard API is available.
 	 * When it becomes available, Active is set to 0 and the limits to -1
-	 * (not set). When not available, all paths are invalid.
+	 * (not set). When not available, the paths are removed.
 	 */
 	void setPowerGuardSupported(bool supported);
 
-	/// True if /PowerGuard/Production/Active is set to 1.
+	/// True if /PowerGuard/Production/Active is not 0.
 	bool powerGuardActive() const;
 
 	/// The PowerGuard production power limit in W, or NaN if not set (-1).
@@ -133,14 +134,12 @@ private:
 	VeQItem *mLimiterModel;
 	VeQItem *mProductName;
 	VeQItem *mConnection;
-	VeQItem *mPowerGuardActive;
-	VeQItem *mPowerGuardPower;
-	VeQItem *mPowerGuardCurrent[3];
 
 	BasicPowerInfo *mMeanPowerInfo;
 	PowerInfo *mL1PowerInfo;
 	PowerInfo *mL2PowerInfo;
 	PowerInfo *mL3PowerInfo;
+	PowerGuard mPowerGuard;
 
 	// Tracker voltage/power
 	QList<VeQItem *> mTrackerVoltage;

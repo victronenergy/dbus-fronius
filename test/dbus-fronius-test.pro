@@ -29,6 +29,7 @@ VELIB_INC = $$EXTDIR/velib/inc/velib/qt
 VELIB_SRC = $$EXTDIR/velib/src/qt
 
 include($$EXTDIR/veutil/veutil.pri)
+include($$EXTDIR/libpowerguard/veutil/src/powerguard.pri)
 include($$SRCDIR/qhttp/qhttp.pri)
 
 INCLUDEPATH += \
