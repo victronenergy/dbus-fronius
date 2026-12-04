@@ -36,6 +36,7 @@ DEFINES += VERSION=\\\"$${VERSION}\\\"
 TEMPLATE = app
 
 include(ext/veutil/veutil.pri)
+include(ext/libpowerguard/veutil/src/powerguard.pri)
 
 # Fronius SolarAPI still uses QHttp, and porting to QT5 is not possible
 # because QNetworkAccessManager is a CPU hog.

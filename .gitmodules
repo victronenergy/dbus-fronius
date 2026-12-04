@@ -10,3 +10,7 @@
 	path = software/ext/veutil
 	url = https://github.com/victronenergy/veutil.git
 	branch = master
+[submodule "software/ext/libpowerguard"]
+	path = software/ext/libpowerguard
+	url = https://github.com/victronenergy/libpowerguard.git
+	branch = main
