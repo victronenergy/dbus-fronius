@@ -62,6 +62,8 @@ struct DeviceInfo
 	QString hostName;
 	QString uniqueId;
 	QString productName;
+	QString manufacturer;
+	QString modelName;
 	QString dataManagerVersion;
 	QString firmwareVersion;
 	QString serialNumber;

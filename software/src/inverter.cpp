@@ -33,6 +33,10 @@ Inverter::Inverter(VeQItem *root, const DeviceInfo &deviceInfo, int deviceInstan
 	produceValue(createItem("Serial"), deviceInfo.serialNumber.isEmpty() ? deviceInfo.uniqueId : deviceInfo.serialNumber);
 	produceValue(mDeviceInstance, deviceInstance);
 	produceDouble(mMaxPower, deviceInfo.maxPower, 0, "W");
+	produceValue(createItem("Manufacturer"), deviceInfo.manufacturer.isEmpty() ?
+		QVariant() : deviceInfo.manufacturer);
+	produceValue(createItem("ModelName"), deviceInfo.modelName.isEmpty() ?
+		QVariant() : deviceInfo.modelName);
 	produceValue(createItem("FirmwareVersion"), deviceInfo.firmwareVersion.isEmpty() ?
 		QVariant() : deviceInfo.firmwareVersion);
 	produceValue(createItem("DataManagerVersion"), deviceInfo.dataManagerVersion.isEmpty() ?

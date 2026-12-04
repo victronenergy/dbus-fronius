@@ -162,6 +162,7 @@ void SolarApiDetector::onSunspecDone()
 	info.port = device.reply->api->port();
 	info.deviceType = device.inverter.deviceType;
 	info.productId = VE_PROD_ID_PV_INVERTER_FRONIUS;
+	info.manufacturer = "Fronius";
 	info.maxPower = qQNaN();
 	info.serialNumber = device.reply->serialInfo.value(device.inverter.id, QString());
 	info.productName = deviceInfo->name;
@@ -192,6 +193,7 @@ void SolarApiDetector::onThreePhaseDataFound(const ThreePhasesInverterData &data
 	info.port = device.reply->api->port();
 	info.deviceType = device.inverter.deviceType;
 	info.productId = VE_PROD_ID_PV_INVERTER_FRONIUS;
+	info.manufacturer = "Fronius";
 	info.maxPower = qQNaN();
 	info.serialNumber = device.reply->serialInfo.value(device.inverter.id, QString());
 	// To my knowledge Fronius has no split-phase (with neutral) inverters.

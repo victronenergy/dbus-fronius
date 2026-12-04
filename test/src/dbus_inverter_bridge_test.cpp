@@ -34,6 +34,10 @@ TEST_F(DBusInverterBridgeTest, constructor)
 			   getValue(mServiceName, "/ProductId").toString());
 	checkValue(QString("Fronius Symo 8.2-3-M"),
 			   getValue(mServiceName, "/ProductName"));
+	checkValue(QString("Fronius"),
+			   getValue(mServiceName, "/Manufacturer"));
+	checkValue(QVariant(),
+			   getValue(mServiceName, "/ModelName"));
 	checkValue(QString("South2"),
 			   getValue(mServiceName, "/CustomName"));
 	checkValue(QVariant(123),
@@ -69,6 +73,7 @@ void DBusInverterBridgeTest::SetUp()
 	deviceInfo.uniqueId = "756";
 	deviceInfo.networkId = 3;
 	deviceInfo.productName = "Fronius Symo 8.2-3-M";
+	deviceInfo.manufacturer = "Fronius";
 	deviceInfo.productId = 0xA144;
 	VeQItem *root = mItemProducer->services()->itemGetOrCreate("com.victronenergy.pvinverter.test");
 	mInverter.reset(new Inverter(root, deviceInfo, 123));
