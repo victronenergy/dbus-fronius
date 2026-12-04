@@ -211,6 +211,8 @@ void SunspecDetector::onFinished()
 				else
 					di->di.productId = VE_PROD_ID_PV_INVERTER_SUNSPEC;
 				QString model = getString(values, 18, 16);
+				di->di.manufacturer = manufacturer;
+				di->di.modelName = model;
 				di->di.productName = QString("%1 %2").arg(manufacturer).arg(model);
 
 				// Fronius uses 'options' (offset 34) for the data manager version
