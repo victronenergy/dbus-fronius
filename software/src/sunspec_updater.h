@@ -25,6 +25,8 @@ public:
 
 	static bool hasConnectionTo(QString host, int port, int id);
 
+	static bool hasConnectionTo(QString host);
+
 signals:
 	void connectionLost();
 

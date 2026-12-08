@@ -3,6 +3,7 @@
 #include "abstract_detector.h"
 #include "settings.h"
 #include "fronius_udp_detector.h"
+#include "sunspec_updater.h"
 
 static const int MaxSimultaneousRequests = 64;
 
@@ -182,6 +183,13 @@ void InverterGateway::scanFinished()
 	if ((scanType == TryPriority) && mSettings->autoScan()) {
 		QList<QHostAddress> addressList = mSettings->knownIpAddresses();
 		QSet<QHostAddress> addresses = QSet<QHostAddress>(addressList.begin(), addressList.end());
+
+		// The detectors skip an inverter we are already connected to, so
+		// it is not in mDevicesFound, but it is not missing either.
+		foreach (const QHostAddress &a, addresses) {
+			if (SunspecUpdater::hasConnectionTo(a.toString()))
+				mDevicesFound.insert(a);
+		}
 
 		// Do a full scan if not all devices were found and we haven't
 		// tried a full scan yet. That means we'll fall back to a full

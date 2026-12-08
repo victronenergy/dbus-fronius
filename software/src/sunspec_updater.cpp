@@ -510,6 +510,15 @@ bool SunspecUpdater::hasConnectionTo(QString host, int port, int id)
 	return false;
 }
 
+bool SunspecUpdater::hasConnectionTo(QString host)
+{
+	foreach (SunspecUpdater *u, mUpdaters) {
+		if (host == u->mInverter->hostName())
+			return true;
+	}
+	return false;
+}
+
 void SunspecUpdater::readPowerAndVoltage()
 {
 	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
