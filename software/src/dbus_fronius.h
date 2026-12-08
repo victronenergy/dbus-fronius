@@ -1,6 +1,7 @@
 #ifndef DBUS_TEST2_H
 #define DBUS_TEST2_H
 
+#include <QSet>
 #include "gateway_interface.h"
 #include "ve_service.h"
 
@@ -32,12 +33,16 @@ private slots:
 
 	void onInverterFound(const DeviceInfo &deviceInfo);
 
+	void onScanCompleted();
+
 	void onScanProgressChanged();
 
 	void onAutoDetectChanged();
 
 private:
 	QList<InverterMediator *> mMediators;
+	// Hosts where a device was found during the current scan
+	QSet<QString> mFoundHosts;
 	Settings *mSettings;
 	VeQItem *mAutoDetect;
 	VeQItem *mScanProgress;

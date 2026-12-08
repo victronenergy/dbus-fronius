@@ -52,6 +52,12 @@ signals:
 
 	void scanProgressChanged();
 
+	/*!
+	 * Emitted when a scan has completed, after all found devices have been
+	 * reported with `inverterFound`.
+	 */
+	void scanCompleted();
+
 private slots:
 	void setAutoDetect(bool b);
 

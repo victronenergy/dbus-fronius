@@ -19,7 +19,8 @@ InverterMediator::InverterMediator(const DeviceInfo &device, GatewayInterface *g
 	mDeviceInfo(device),
 	mInverter(0),
 	mGateway(gateway),
-	mSettings(settings)
+	mSettings(settings),
+	mSettingsReady(false)
 {
 	QString settingsPath = QString("Inverters/%1").arg(
 		Settings::createInverterId(device.uniqueId));
@@ -58,11 +59,21 @@ bool InverterMediator::processNewInverter(const DeviceInfo &deviceInfo)
 		mInverter->deleteLater();
 		mInverter = 0;
 	}
+
+	// A PV-inverter may answer on more than one address, for example when
+	// it is connected by both ethernet and Wi-Fi. Stay with the address we
+	// are connected to. If that connection is lost, a later scan will find
+	// it on the other one.
+	if (mInverter != 0 && mInverter->hostName() != deviceInfo.hostName) {
+		qDebug() << "Connected to" << mInverter->location()
+			<< ", ignoring the same inverter at" << deviceInfo.hostName;
+		return true;
+	}
+
 	mDeviceInfo = deviceInfo;
+	updateStoredAddress();
 	if (mInverter != 0) {
-		if (mInverter->hostName() != deviceInfo.hostName ||
-			mInverter->port() != deviceInfo.port) {
-			mInverter->setHostName(deviceInfo.hostName);
+		if (mInverter->port() != deviceInfo.port) {
 			mInverter->setPort(deviceInfo.port);
 			qInfo() << "Updated connection settings:" << mInverter->location();
 		}
@@ -86,6 +97,9 @@ void InverterMediator::onSettingsInitialized()
 	connect(mInverterSettings, SIGNAL(isActiveChanged()), this, SLOT(onIsActivatedChanged()));
 	connect(mInverterSettings, SIGNAL(positionChanged()), this, SLOT(onSettingsPositionChanged()));
 	connect(mInverterSettings, SIGNAL(customNameChanged()), this, SLOT(onSettingsCustomNameChanged()));
+
+	mSettingsReady = true;
+	updateStoredAddress();
 
 	if (!mInverterSettings->isActive()) {
 		if (mInverter) {
@@ -152,6 +166,30 @@ void InverterMediator::onInverterModelChanged()
 	// function in the class is still on the stack.
 	mInverter->deleteLater();
 	mInverter = 0;
+}
+
+void InverterMediator::updateStoredAddress()
+{
+	if (!mSettingsReady)
+		return;
+
+	QString oldHost = mInverterSettings->ipAddress();
+	if (oldHost == mDeviceInfo.hostName)
+		return;
+
+	mInverterSettings->setIpAddress(mDeviceInfo.hostName);
+	if (oldHost.isEmpty())
+		return;
+
+	qInfo() << "PV inverter moved from" << oldHost << "to" << mDeviceInfo.hostName;
+	mMovedFrom = oldHost;
+}
+
+QString InverterMediator::takeMovedFrom()
+{
+	QString r = mMovedFrom;
+	mMovedFrom.clear();
+	return r;
 }
 
 void InverterMediator::onSettingsPositionChanged()

@@ -28,6 +28,15 @@ public:
 	 */
 	bool processNewInverter(const DeviceInfo &deviceInfo);
 
+	QString hostName() const { return mDeviceInfo.hostName; }
+
+	/*!
+	 * Returns the address this inverter moved away from since the last
+	 * call, including a move while dbus-fronius was not running, or an
+	 * empty string if it did not move.
+	 */
+	QString takeMovedFrom();
+
 private slots:
 	void onSettingsInitialized();
 
@@ -50,11 +59,15 @@ private:
 
 	Inverter *createInverter();
 
+	void updateStoredAddress();
+
 	DeviceInfo mDeviceInfo;
 	Inverter *mInverter;
 	InverterSettings *mInverterSettings;
 	GatewayInterface *mGateway;
 	Settings *mSettings;
+	bool mSettingsReady;
+	QString mMovedFrom;
 };
 
 #endif // INVERTERMEDIATOR_H

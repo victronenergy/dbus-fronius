@@ -149,16 +149,6 @@ void InverterGateway::onInverterFound(const DeviceInfo &deviceInfo)
 {
 	QHostAddress addr(deviceInfo.hostName);
 	mDevicesFound.insert(addr);
-
-	// If the found address is already in the list of manually configured
-	// addresses, do not append it to the list of discovered addresses.
-	if (!mSettings->ipAddresses().contains(addr)) {
-		QList<QHostAddress> addresses = mSettings->knownIpAddresses();
-		if (!addresses.contains(addr)) {
-			addresses.append(addr);
-			mSettings->setKnownIpAddresses(addresses);
-		}
-	}
 	emit inverterFound(deviceInfo);
 }
 
@@ -234,6 +224,7 @@ void InverterGateway::scanFinished()
 	// we scan again.
 	mTimer->start();
 	qDebug() << "Auto IP scan completed. Detection finished";
+	emit scanCompleted();
 }
 
 void InverterGateway::onPortNumberChanged()

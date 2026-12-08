@@ -14,6 +14,7 @@ InverterSettings::InverterSettings(VeQItem *root, QObject *parent) :
 	mL2Energy(connectItem("L2Energy", 0.0, 0.0, 1e6, SIGNAL(l2EnergyChanged()), true)),
 	mL3Energy(connectItem("L3Energy", 0.0, 0.0, 1e6, SIGNAL(l3EnergyChanged()), true)),
 	mSerialNumber(connectItem("SerialNumber", "", 0, false)),
+	mIpAddress(connectItem("IpAddress", "", 0, false)),
 	mLimiterSupported(connectItem("LimiterSupported", 0, 0)),
 	mEnableLimiter(connectItem("EnableLimiter", 0, SIGNAL(enableLimiterChanged())))
 {
@@ -129,6 +130,16 @@ void InverterSettings::setEnergy(InverterPhase phase, double value)
 void InverterSettings::setSerialNumber(const QString &s)
 {
 	mSerialNumber->setValue(s);
+}
+
+QString InverterSettings::ipAddress() const
+{
+	return mIpAddress->getValue().toString();
+}
+
+void InverterSettings::setIpAddress(const QString &a)
+{
+	mIpAddress->setValue(a);
 }
 
 void InverterSettings::setLimiterSupported(LimiterSupport v)

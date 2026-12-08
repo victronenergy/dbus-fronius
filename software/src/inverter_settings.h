@@ -44,6 +44,10 @@ public:
 
 	void setSerialNumber(const QString &s);
 
+	QString ipAddress() const;
+
+	void setIpAddress(const QString &a);
+
 	void setLimiterSupported(LimiterSupport v);
 
 	bool enableLimiter() const;
@@ -75,6 +79,7 @@ private:
 	VeQItem *mL2Energy;
 	VeQItem *mL3Energy;
 	VeQItem *mSerialNumber;
+	VeQItem *mIpAddress;
 	VeQItem *mLimiterSupported;
 	VeQItem *mEnableLimiter;
 };
