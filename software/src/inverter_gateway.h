@@ -1,6 +1,7 @@
 #ifndef INVERTER_GATEWAY_H
 #define INVERTER_GATEWAY_H
 
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QPointer>
 #include <QStringList>
@@ -91,7 +92,9 @@ private:
 	QTimer *mTimer;
 	FroniusUdpDetector *mUdpDetector;
 	bool mAutoDetect;
-	bool mTriedFull;
+	bool mSearching;
+	int mBackoffStep;
+	QElapsedTimer mSinceSearch;
 	enum ScanType mScanType;
 };
 

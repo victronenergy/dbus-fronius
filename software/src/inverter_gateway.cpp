@@ -7,13 +7,19 @@
 
 static const int MaxSimultaneousRequests = 64;
 
+// Minutes between full scans while a known PV-inverter is missing. After the
+// last step, keep scanning at that interval.
+static const int BackoffMinutes[] = { 1, 5, 15, 30, 60 };
+static const int BackoffSteps = sizeof(BackoffMinutes) / sizeof(BackoffMinutes[0]);
+
 InverterGateway::InverterGateway(Settings *settings, QObject *parent) :
 	QObject(parent),
 	mSettings(settings),
 	mTimer(new QTimer(this)),
 	mUdpDetector(new FroniusUdpDetector(this)),
 	mAutoDetect(false),
-	mTriedFull(false),
+	mSearching(false),
+	mBackoffStep(0),
 	mScanType(None)
 {
 	Q_ASSERT(settings != 0);
@@ -62,6 +68,11 @@ void InverterGateway::startDetection()
 	// startDetection is called as soon as localsettings comes up. So this
 	// is a good spot to start our period re-scan timer.
 	mTimer->start();
+
+	// Don't interrupt a scan in progress, it would cut a full scan short.
+	// The timer will start the next one.
+	if (mScanType > None)
+		return;
 
 	// Do a priorityScan, followed by a fullScan if not all hosts are found
 	scan(TryPriority);
@@ -191,17 +202,30 @@ void InverterGateway::scanFinished()
 				mDevicesFound.insert(a);
 		}
 
-		// Do a full scan if not all devices were found and we haven't
-		// tried a full scan yet. That means we'll fall back to a full
-		// scan only once. After that a manual scan will be required
-		// to find PV-inverters that changed IP address.
-		if ((addresses - mDevicesFound).size() && !mTriedFull) {
-			qInfo() << "Not all devices found, starting full IP scan";
-			mScanType = Full;
-			mTriedFull = true;
-			setAutoDetect(true);
-			continueScan();
-			return;
+		// If not all devices were found, do full scans on a backoff
+		// schedule until they are, so that a PV-inverter that changed IP
+		// address is found again without flooding the network.
+		if ((addresses - mDevicesFound).isEmpty()) {
+			if (mSearching)
+				qInfo() << "All devices found";
+			mSearching = false;
+		} else if (!mSearching) {
+			mSearching = true;
+			mBackoffStep = 0;
+			mSinceSearch.start();
+			qInfo() << "Not all devices found, full IP scan in"
+				<< BackoffMinutes[0] << "minutes";
+		} else {
+			int minutes = BackoffMinutes[qMin(mBackoffStep, BackoffSteps - 1)];
+			if (mSinceSearch.hasExpired(qint64(minutes) * 60000)) {
+				mBackoffStep++;
+				mSinceSearch.start();
+				qInfo() << "Not all devices found, starting full IP scan";
+				mScanType = Full;
+				setAutoDetect(true);
+				continueScan();
+				return;
+			}
 		}
 	}
 
