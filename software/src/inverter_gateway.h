@@ -81,6 +81,8 @@ private:
 
 	void scan(enum ScanType scanType);
 
+	void scanFinished();
+
 	QPointer<Settings> mSettings;
 	QSet<QHostAddress> mDevicesFound;
 	QList<HostScan *> mActiveHosts;

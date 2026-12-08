@@ -100,8 +100,10 @@ void InverterGateway::continueScan()
 	}
 
 	// If priority scan and no known PV-inverters, then we're done
-	if (mScanType == Priority && addresses.isEmpty())
+	if (mScanType == Priority && addresses.isEmpty()) {
+		scanFinished();
 		return;
+	}
 
 	qDebug() << "Starting IP scan (" << mScanType << ")";
 	mAddressGenerator.setPriorityAddresses(addresses);
@@ -113,6 +115,12 @@ void InverterGateway::continueScan()
 		qDebug() << "Starting scan for" << host;
 		scanHost(host);
 	}
+
+	// If no host scan was started, onDetectionDone will never be called, so
+	// finish the scan here. Otherwise mScanType stays set and the periodic
+	// scan never runs again.
+	if (mActiveHosts.isEmpty())
+		scanFinished();
 }
 
 void InverterGateway::scanHost(QString hostName)
@@ -153,38 +161,47 @@ void InverterGateway::onDetectionDone()
 	if (mScanType > None && mAddressGenerator.hasNext()) {
 		// Scan the next available host
 		scanHost(mAddressGenerator.next().toString());
-	} else if(mActiveHosts.size() == 0) {
-		// Scan is complete
-		enum ScanType scanType = mScanType;
-		mScanType = None;
-
-		// Did we get what we came for? For full and priority scans, this is it.
-		// For TryPriority scans, we switch to a full scan if we're a few
-		// piggies short, and if autoScan is enabled.
-		if ((scanType == TryPriority) && mSettings->autoScan()) {
-			QList<QHostAddress> addressList = mSettings->knownIpAddresses();
-			QSet<QHostAddress> addresses = QSet<QHostAddress>(addressList.begin(), addressList.end());
-
-			// Do a full scan if not all devices were found and we haven't
-			// tried a full scan yet. That means we'll fall back to a full
-			// scan only once. After that a manual scan will be required
-			// to find PV-inverters that changed IP address.
-			if ((addresses - mDevicesFound).size() && !mTriedFull) {
-				qInfo() << "Not all devices found, starting full IP scan";
-				mScanType = Full;
-				mTriedFull = true;
-				setAutoDetect(true);
-				continueScan();
-				return;
-			}
-		}
-
-		setAutoDetect(false);
-		// Restart the timer to ensure at least 60 seconds space before
-		// we scan again.
-		mTimer->start();
-		qDebug() << "Auto IP scan completed. Detection finished";
+	} else if (mActiveHosts.isEmpty()) {
+		scanFinished();
 	}
+}
+
+void InverterGateway::scanFinished()
+{
+	// A host scan can finish synchronously from within continueScan, so
+	// this may be called a second time for the same scan.
+	if (mScanType == None)
+		return;
+
+	enum ScanType scanType = mScanType;
+	mScanType = None;
+
+	// Did we get what we came for? For full and priority scans, this is it.
+	// For TryPriority scans, we switch to a full scan if we're a few
+	// piggies short, and if autoScan is enabled.
+	if ((scanType == TryPriority) && mSettings->autoScan()) {
+		QList<QHostAddress> addressList = mSettings->knownIpAddresses();
+		QSet<QHostAddress> addresses = QSet<QHostAddress>(addressList.begin(), addressList.end());
+
+		// Do a full scan if not all devices were found and we haven't
+		// tried a full scan yet. That means we'll fall back to a full
+		// scan only once. After that a manual scan will be required
+		// to find PV-inverters that changed IP address.
+		if ((addresses - mDevicesFound).size() && !mTriedFull) {
+			qInfo() << "Not all devices found, starting full IP scan";
+			mScanType = Full;
+			mTriedFull = true;
+			setAutoDetect(true);
+			continueScan();
+			return;
+		}
+	}
+
+	setAutoDetect(false);
+	// Restart the timer to ensure at least 60 seconds space before
+	// we scan again.
+	mTimer->start();
+	qDebug() << "Auto IP scan completed. Detection finished";
 }
 
 void InverterGateway::onPortNumberChanged()
