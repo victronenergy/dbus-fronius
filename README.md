@@ -115,6 +115,13 @@ start `test/src/fronius_sim/app.py`, which simulates the Solar API on port 8080.
 `test/src/fronius_sim/modbus_tcp_sim.py` simulates SunSpec over Modbus TCP on
 port 5020, for testing by hand. It needs pymodbus 2.x and twisted.
 
+`test/src/sunspec_sim/sunspec_sim.py` simulates a SunSpec PV inverter over
+Modbus TCP on port 1502, for testing by hand. It needs pymodbus 3.16.
+`--manufacturer` sets the manufacturer, `--quirk` adds misbehaviours of
+real inverters; see `--help`. Victron developers: the skill
+test-in-venus-container in victronenergy/venus-ai (internal) runs it
+against a Venus OS container on a podman network.
+
 Architecture
 ============
 

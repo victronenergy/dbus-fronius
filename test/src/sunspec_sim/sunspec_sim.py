@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-Minimal SolarEdge SunSpec simulator, for testing limiter (re)detection in
+SunSpec PV inverter simulator, for testing limiters and inverter quirks in
 dbus-fronius.
 
-It serves the SunSpec common model (manufacturer "SolarEdge"), a model 103
-three phase inverter and the SolarEdge-specific EDPC registers at 0xF300.
-How reads of the maximum power register (0xF304) and writes to the EDPC
-registers are answered can be changed while running, to mimic the transient
-errors seen on real SolarEdge inverters.
+It serves the SunSpec common model and a model 103 three phase inverter. As a
+SolarEdge, the default --manufacturer, it adds the SolarEdge-specific EDPC
+registers at 0xF300; as any other make, SunSpec models 120 and 123. --quirk
+adds misbehaviours of real inverters, listed at QUIRKS.
+
+How reads of the maximum power register (0xF304) and writes are answered can
+be changed while running, to mimic the transient errors seen on real SolarEdge
+inverters.
 
 Requires pymodbus 3.16 (uses the SimDevice API):
     python3 -m venv venv && ./venv/bin/pip install pymodbus==3.16.2
@@ -16,10 +19,14 @@ Configure dbus-fronius to find it (session bus, with localsettings running):
     dbus -y com.victronenergy.settings /Settings/Fronius/IPAddresses SetValue 127.0.0.1
     dbus -y com.victronenergy.settings /Settings/Fronius/ModbusAlternates SetValue 1502:1
 
+dbus-fronius probes only port 502 unit 126 by default, hence ModbusAlternates.
+Limiting stays off until
+    /Settings/Fronius/Inverters/I<serial>/EnableLimiter is 1.
+
 Commands on stdin while running:
-    f304 ok|timeout|busy|illegal   how to answer reads of 0xF304
-    writes ok|timeout|busy         how to answer writes to the EDPC registers
-    status                         show current modes and EDPC registers
+    f304 ok|timeout|busy|illegal   how to answer reads of 0xF304 (SolarEdge)
+    writes ok|timeout|busy         how to answer writes
+    status                         show current modes and writable registers
 """
 
 import argparse
@@ -47,6 +54,12 @@ EDPC_NAMES = {
 	0xF318: ("ActivePowerRampUpRate", "f32"),
 	0xF31A: ("ActivePowerRampDownRate", "f32"),
 	0xF322: ("DynamicActivePowerLimit", "f32"),
+}
+
+# Each with where it was seen: firmware updates change which inverters have it.
+QUIRKS = {
+	# SMA: SmaLimiter never writes WMaxLim_Ena, and only limits when it reads 1 (sma_limiter.cpp)
+	"limit-preset": "WMaxLim_Ena is 1 at start",
 }
 
 FAIL_MODES = {
@@ -91,11 +104,15 @@ def s16(v):
 class Simulator:
 	def __init__(self, args):
 		self.args = args
+		# As dbus-fronius tells a SolarEdge, see sunspec_detector.cpp
+		self.edpc = args.manufacturer.startswith("SolarEdge")
 		self.f304_mode = args.f304
 		self.write_mode = "ok"
 		self.fail_first = args.fail_first
 		self.f304_reads = 0
 		self.image = {}
+		self.names = {}
+		self.writable = []
 		self.build_image()
 
 	def build_image(self):
@@ -103,7 +120,8 @@ class Simulator:
 		regs = string_regs("SunS", 2)
 
 		# Common model (1), 66 registers
-		common = (string_regs("SolarEdge", 16) + string_regs("SE%dK-SIM" % (a.max_power // 1000), 16) +
+		product = "SE%dK-SIM" % (a.max_power // 1000) if self.edpc else "SIM"
+		common = (string_regs(a.manufacturer, 16) + string_regs(product, 16) +
 			string_regs("", 8) + string_regs("0004.0020.0000", 8) + string_regs(a.serial, 16) + [1, 0])
 		regs += [1, len(common)] + common
 
@@ -127,27 +145,50 @@ class Simulator:
 		inv[36] = 4                          # St = MPPT
 		regs += [103, len(inv)] + inv
 
+		if not self.edpc:
+			# Nameplate ratings (120), 26 registers
+			rtg = [0] * 26
+			rtg[0] = 4                           # DERTyp = PV
+			rtg[1] = a.max_power // 10           # WRtg
+			rtg[2] = 1                           # WRtg_SF
+			regs += [120, len(rtg)] + rtg
+
+			# Immediate controls (123), 24 registers
+			ctl = [0] * 24
+			ctl[3] = 10000                       # WMaxLimPct, WMaxLimPct_SF -2
+			ctl[7] = int("limit-preset" in a.quirk)  # WMaxLim_Ena
+			ctl[21] = s16(-2)                    # WMaxLimPct_SF
+			first = SUNSPEC_BASE + len(regs) + 2
+			self.names[first + 3] = ("WMaxLimPct", "u16")
+			self.names[first + 5] = ("WMaxLimPct_RvrtTms", "u16")
+			self.names[first + 7] = ("WMaxLim_Ena", "u16")
+			self.writable.append(range(first, first + len(ctl)))
+			regs += [123, len(ctl)] + ctl
+
 		# End model
 		regs += [0xFFFF, 0]
 
 		for i, v in enumerate(regs):
 			self.image[SUNSPEC_BASE + i] = v
 
-		# EDPC defaults, as on a real inverter
-		self.set_edpc(0xF300, [0])
-		self.set_edpc(0xF304, f32_regs(a.max_power))
-		self.set_edpc(0xF310, [60, 0])
-		self.set_edpc(0xF312, f32_regs(100))
-		self.set_edpc(0xF318, f32_regs(5))
-		self.set_edpc(0xF31A, f32_regs(5))
-		self.set_edpc(0xF322, f32_regs(100))
+		if self.edpc:
+			# EDPC defaults, as on a real inverter
+			self.names.update(EDPC_NAMES)
+			self.writable.append(range(EDPC_FIRST, EDPC_LAST + 1))
+			self.set_regs(0xF300, [0])
+			self.set_regs(0xF304, f32_regs(a.max_power))
+			self.set_regs(0xF310, [60, 0])
+			self.set_regs(0xF312, f32_regs(100))
+			self.set_regs(0xF318, f32_regs(5))
+			self.set_regs(0xF31A, f32_regs(5))
+			self.set_regs(0xF322, f32_regs(100))
 
-	def set_edpc(self, address, values):
+	def set_regs(self, address, values):
 		for i, v in enumerate(values):
 			self.image[address + i] = v
 
 	def describe(self, address):
-		name, kind = EDPC_NAMES[address]
+		name, kind = self.names[address]
 		if kind == "u16":
 			value = self.image.get(address, 0)
 		elif kind == "u32":
@@ -168,11 +209,10 @@ class Simulator:
 
 	async def action(self, function_code, start_address, address, count, registers, set_values):
 		end = address + count
-		edpc = address <= EDPC_LAST and end > EDPC_FIRST
 
 		if set_values is None:
 			# Read: serve from our register image
-			if edpc and address <= 0xF305 and end > 0xF304:
+			if self.edpc and address <= 0xF305 and end > 0xF304:
 				self.f304_reads += 1
 				mode = self.f304_mode
 				if self.fail_first > 0:
@@ -189,14 +229,15 @@ class Simulator:
 			return None
 
 		# Write
-		if not edpc:
+		if not any(address in r and end - 1 in r for r in self.writable):
 			return ExcCodes.ILLEGAL_ADDRESS
 		result = await self.fail(FAIL_MODES[self.write_mode], "write to 0x%04X" % address)
 		if result is not None:
 			return result
-		self.set_edpc(address, list(set_values))
-		if address in EDPC_NAMES:
-			log("Write %s" % self.describe(address))
+		self.set_regs(address, list(set_values))
+		named = [r for r in range(address, end) if r in self.names]
+		if named:
+			log("Write %s" % " ".join(self.describe(r) for r in named))
 		else:
 			log("Write 0x%04X %s" % (address, list(set_values)))
 		return None
@@ -211,11 +252,11 @@ class Simulator:
 			log("Reads of 0xF304: %s" % self.f304_mode)
 		elif words[0] == "writes" and len(words) == 2 and words[1] in ("ok", "timeout", "busy"):
 			self.write_mode = words[1]
-			log("EDPC writes: %s" % self.write_mode)
+			log("Writes: %s" % self.write_mode)
 		elif words[0] == "status":
 			log("f304=%s (forced timeouts left: %d) writes=%s reads of 0xF304 so far: %d" % (
 				self.f304_mode, self.fail_first, self.write_mode, self.f304_reads))
-			for address in sorted(EDPC_NAMES):
+			for address in sorted(self.names):
 				log("  " + self.describe(address))
 		else:
 			print("Commands: f304 ok|timeout|busy|illegal, writes ok|timeout|busy, status", flush=True)
@@ -225,15 +266,19 @@ async def main():
 	parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 	parser.add_argument("--host", default="127.0.0.1")
 	parser.add_argument("--port", type=int, default=1502)
-	parser.add_argument("--unit", type=int, default=1, help="Modbus unit id (default 1)")
+	parser.add_argument("--manufacturer", default="SolarEdge",
+		help="manufacturer in the common model, by which dbus-fronius picks the limiter (default SolarEdge)")
+	parser.add_argument("--quirk", choices=QUIRKS, action="append", default=[],
+		help="misbehaviour to simulate, can be repeated: " + ", ".join("%s: %s" % q for q in QUIRKS.items()))
+	parser.add_argument("--unit", type=int, nargs="+", default=[1], help="Modbus unit ids the inverter answers on (default 1)")
 	parser.add_argument("--serial", default="7E123456", help="serial number")
-	parser.add_argument("--max-power", type=int, default=10000, help="MaxActivePower in W")
+	parser.add_argument("--max-power", type=int, default=10000, help="maximum power in W")
 	parser.add_argument("--power", type=int, default=3000, help="AC power in W")
 	parser.add_argument("--energy", type=int, default=12345678, help="total energy in Wh")
 	parser.add_argument("--f304", choices=FAIL_MODES, default="ok",
-		help="initial mode for reads of 0xF304")
+		help="initial mode for reads of 0xF304 (SolarEdge)")
 	parser.add_argument("--fail-first", type=int, default=1, metavar="N",
-		help="let the first N reads of 0xF304 time out, then use --f304 mode (default 1)")
+		help="let the first N reads of 0xF304 time out, then use --f304 mode (SolarEdge, default 1)")
 	parser.add_argument("--verbose", action="store_true", help="show pymodbus' own log output")
 	args = parser.parse_args()
 
@@ -242,12 +287,12 @@ async def main():
 	logging.getLogger("pymodbus").setLevel(logging.DEBUG if args.verbose else logging.CRITICAL)
 
 	sim = Simulator(args)
-	device = SimDevice(
-		id=args.unit,
+	devices = [SimDevice(
+		id=unit,
 		simdata=[SimData(SUNSPEC_BASE, count=EDPC_LAST + 1 - SUNSPEC_BASE, values=0,
 			datatype=DataType.REGISTERS)],
-		action=sim.action)
-	server = ModbusTcpServer(device, address=(args.host, args.port))
+		action=sim.action) for unit in args.unit]
+	server = ModbusTcpServer(devices, address=(args.host, args.port))
 
 	# Read stdin unbuffered: sys.stdin.readline() would keep extra lines in
 	# Python's buffer, where add_reader doesn't see them.
@@ -264,10 +309,13 @@ async def main():
 			sim.command(line.decode(errors="replace"))
 
 	loop = asyncio.get_running_loop()
-	loop.add_reader(sys.stdin.fileno(), on_stdin)
+	try:
+		loop.add_reader(sys.stdin.fileno(), on_stdin)
+	except PermissionError:
+		pass  # stdin is /dev/null or a file, as in "podman run -d": epoll can't watch it
 
-	log("SolarEdge simulator on %s:%d unit %d, f304=%s, first %d read(s) of 0xF304 time out" % (
-		args.host, args.port, args.unit, args.f304, args.fail_first))
+	log("%s simulator on %s:%d unit %s, f304=%s, first %d read(s) of 0xF304 time out" % (
+		args.manufacturer, args.host, args.port, " ".join(map(str, args.unit)), args.f304, args.fail_first))
 	await server.serve_forever()
 
 
