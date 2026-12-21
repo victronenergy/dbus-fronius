@@ -56,10 +56,21 @@ EDPC_NAMES = {
 	0xF322: ("DynamicActivePowerLimit", "f32"),
 }
 
+# How long a reset keeps the inverter away: under a minute, community post 39939/282; 30 s is a guess.
+RESET_SECONDS = 30
+
 # Each with where it was seen: firmware updates change which inverters have it.
 QUIRKS = {
 	# SMA: SmaLimiter never writes WMaxLim_Ena, and only limits when it reads 1 (sma_limiter.cpp)
 	"limit-preset": "WMaxLim_Ena is 1 at start",
+	# SolarEdge, firmware not reported: the first connection wins, later ones fail until it is closed.
+	# https://community.victronenergy.com/t/39939/2, /t/39939/37, and
+	# https://github.com/WillCodeForCats/solaredge-modbus-multi/wiki/Known-Issues
+	"one-connection": "closes a second connection at once",
+	# SolarEdge: resets itself once or twice a day. With CPU firmware 4.24.22, the GX then lost it
+	# every 4 to 5 minutes until the GX was rebooted; 4.24.25 fixes that, but still resets.
+	# https://community.victronenergy.com/t/39939/194, /t/39939/208, /t/39939/282, /t/39939/290
+	"daily-reset": "after every --reset-interval seconds up, drops all connections and closes new ones for %d s" % RESET_SECONDS,
 }
 
 FAIL_MODES = {
@@ -110,6 +121,8 @@ class Simulator:
 		self.write_mode = "ok"
 		self.fail_first = args.fail_first
 		self.f304_reads = 0
+		self.server = None
+		self.down_until = 0
 		self.image = {}
 		self.names = {}
 		self.writable = []
@@ -242,6 +255,32 @@ class Simulator:
 			log("Write 0x%04X %s" % (address, list(set_values)))
 		return None
 
+	def connected(self, up):
+		if not up:
+			return
+		# Connections accepted in the same pass have no transport until their own call.
+		connections = [c for c in self.server.active_connections.values() if c.transport]
+		if time.monotonic() < self.down_until:
+			why = "resetting"
+		elif "one-connection" in self.args.quirk and len(connections) > 1:
+			why = "one connection only"
+		else:
+			return
+		new = connections[-1]  # trace_connect doesn't say which one: the newest
+		host, port = new.transport.get_extra_info("peername")[:2]
+		log("Closing connection from %s:%d, %s" % (host, port, why))
+		new.close()
+
+	async def reset(self):
+		while True:
+			await asyncio.sleep(self.args.reset_interval)
+			connections = list(self.server.active_connections.values())
+			for c in connections:
+				c.close()
+			self.down_until = time.monotonic() + RESET_SECONDS
+			log("Reset: dropped %d connection(s), closing new ones for %d s" % (len(connections), RESET_SECONDS))
+			await asyncio.sleep(RESET_SECONDS)
+
 	def command(self, line):
 		words = line.split()
 		if not words:
@@ -270,6 +309,8 @@ async def main():
 		help="manufacturer in the common model, by which dbus-fronius picks the limiter (default SolarEdge)")
 	parser.add_argument("--quirk", choices=QUIRKS, action="append", default=[],
 		help="misbehaviour to simulate, can be repeated: " + ", ".join("%s: %s" % q for q in QUIRKS.items()))
+	parser.add_argument("--reset-interval", type=int, default=300, metavar="S",
+		help="seconds up between resets for --quirk daily-reset (default 300)")
 	parser.add_argument("--unit", type=int, nargs="+", default=[1], help="Modbus unit ids the inverter answers on (default 1)")
 	parser.add_argument("--serial", default="7E123456", help="serial number")
 	parser.add_argument("--max-power", type=int, default=10000, help="maximum power in W")
@@ -292,7 +333,10 @@ async def main():
 		simdata=[SimData(SUNSPEC_BASE, count=EDPC_LAST + 1 - SUNSPEC_BASE, values=0,
 			datatype=DataType.REGISTERS)],
 		action=sim.action) for unit in args.unit]
-	server = ModbusTcpServer(devices, address=(args.host, args.port))
+	server = ModbusTcpServer(devices, address=(args.host, args.port), trace_connect=sim.connected)
+	sim.server = server
+	if "daily-reset" in args.quirk:
+		sim.reset_task = asyncio.create_task(sim.reset())
 
 	# Read stdin unbuffered: sys.stdin.readline() would keep extra lines in
 	# Python's buffer, where add_reader doesn't see them.
