@@ -39,7 +39,7 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	mLimiter(limiter),
 	mLimiterRedetectTimer(new QTimer(this)),
 	mLimiterRedetectRequested(false),
-	mLimiterActive(false)
+	mLimiterDetected(false)
 {
 	Q_ASSERT(inverter != 0);
 	connectModbusClient();
@@ -54,12 +54,14 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	connect(mPowerLimitTimer, SIGNAL(timeout()), this, SLOT(onPowerLimitExpired()));
 	mPowerLimitRefreshTimer->setSingleShot(true);
 	connect(mPowerLimitRefreshTimer, SIGNAL(timeout()), this, SLOT(onPowerLimitRefresh()));
-	// Periodically redo limiter detection. Support may only become available
-	// some time after startup (SMA), detection may fail due to a transient
-	// error (SolarEdge), or support may disappear while running.
+	// Periodically redo limiter detection until it succeeds. Support may only
+	// become available some time after startup (SMA), or detection may fail due
+	// to a transient error (SolarEdge). Once detected, support is assumed to
+	// stay, so that an error cannot switch it off.
 	mLimiterRedetectTimer->setInterval(LimiterRedetectInterval);
 	connect(mLimiterRedetectTimer, &QTimer::timeout, this, [this]() {
-		mLimiterRedetectRequested = true;
+		if (!mLimiterDetected)
+			mLimiterRedetectRequested = true;
 	});
 	connect(mSettings, SIGNAL(phaseChanged()), this, SLOT(onPhaseChanged()));
 	connect(mGlobalSettings, SIGNAL(powerLimitTimeoutChanged()),
@@ -523,7 +525,7 @@ void SunspecUpdater::onConnected()
 		connect(mLimiter, SIGNAL(detected(bool)), this, SLOT(onLimiterDetected(bool)));
 		connect(mLimiter, SIGNAL(initialised(bool)), this, SLOT(onLimiterInitialised(bool)));
 		// A new connection always does a full detection
-		mLimiterActive = false;
+		mLimiterDetected = false;
 		mLimiterRedetectRequested = false;
 		mLimiterRedetectTimer->start();
 		startNextAction(DetectLimiter);
@@ -534,11 +536,9 @@ void SunspecUpdater::onConnected()
 
 void SunspecUpdater::onLimiterDetected(bool success)
 {
-	if (success && mLimiterActive) {
-		// Periodic redetection, nothing changed. Leave the limiter alone.
-		startNextAction(ReadPowerAndVoltage);
-		return;
-	}
+	mLimiterDetected = success;
+	// This also answers any request made while detection was running
+	mLimiterRedetectRequested = false;
 
 	if (success) {
 		const DeviceInfo &deviceInfo = mInverter->deviceInfo();
@@ -560,9 +560,6 @@ void SunspecUpdater::onLimiterDetected(bool success)
 			}
 		}
 	} else {
-		if (mLimiterActive)
-			qWarning() << "Power limiting no longer available on" << mInverter->location();
-		mLimiterActive = false;
 		mSettings->setLimiterSupported(LimiterDisabled);
 		clearPowerLimit();
 		mInverter->setPowerLimit(qQNaN());
@@ -574,7 +571,6 @@ void SunspecUpdater::onLimiterDetected(bool success)
 void SunspecUpdater::onLimiterInitialised(bool success)
 {
 	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
-	mLimiterActive = success;
 	if (success) {
 		qInfo() << "Power limiting available on" << mInverter->location();
 		// The limiter was just (re)initialised, the inverter is not
@@ -584,6 +580,7 @@ void SunspecUpdater::onLimiterInitialised(bool success)
 		setPowerGuardSupported(true);
 		applyPowerLimit();
 	} else {
+		mLimiterDetected = false; // Try again at the next redetection
 		clearPowerLimit();
 		mInverter->setPowerLimit(qQNaN());
 		setPowerGuardSupported(false);
@@ -596,11 +593,10 @@ void SunspecUpdater::onEnableLimiterChanged()
 {
 	if (mSettings->enableLimiter()) {
 		// Initialising the limiter sends requests, so leave that to the state
-		// machine. Redetection initialises it, since mLimiterActive is false.
+		// machine. Redetection initialises it once it succeeds.
 		if (mLimiter)
 			mLimiterRedetectRequested = true;
 	} else {
-		mLimiterActive = false;
 		mWritePowerLimitRequested = false;
 		if (!startActionIfIdle(ResetPowerLimit))
 			mResetPowerLimitRequested = true;

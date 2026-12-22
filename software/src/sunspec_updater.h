@@ -160,7 +160,7 @@ private:
 	BaseLimiter *mLimiter;
 	QTimer *mLimiterRedetectTimer;
 	bool mLimiterRedetectRequested;
-	bool mLimiterActive;
+	bool mLimiterDetected;
 };
 
 class FroniusSunspecUpdater : public SunspecUpdater
