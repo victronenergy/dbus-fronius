@@ -4,6 +4,7 @@
 #include "fronius_device_info.h"
 #include "inverter.h"
 #include "power_info.h"
+#include "products.h"
 
 Inverter::Inverter(VeQItem *root, const DeviceInfo &deviceInfo, int deviceInstance,
 				   QObject *parent) :
@@ -48,6 +49,9 @@ Inverter::Inverter(VeQItem *root, const DeviceInfo &deviceInfo, int deviceInstan
 	for (int i=0; i<deviceInfo.numberOfTrackers; ++i) {
 		mTrackerVoltage.append(createItem(QString("/Pv/%1/V").arg(i)));
 		mTrackerPower.append(createItem(QString("/Pv/%1/P").arg(i)));
+		// Only SMA with several trackers publishes the current, see SunspecUpdater
+		if (deviceInfo.productId == VE_PROD_ID_PV_INVERTER_SMA && deviceInfo.numberOfTrackers > 1)
+			mTrackerCurrent.append(createItem(QString("/Pv/%1/I").arg(i)));
 	}
 
 	updateConnectionItem();
@@ -296,4 +300,13 @@ void Inverter::setTrackerPower(int t, double p)
 		return;
 	}
 	produceDouble(mTrackerPower[t], p, 0, "W");
+}
+
+void Inverter::setTrackerCurrent(int t, double c)
+{
+	if (t < 0 || t >= mTrackerCurrent.size()) {
+		qWarning() << "setTrackerCurrent: index" << t << "out of bounds (size:" << mTrackerCurrent.size() << ")";
+		return;
+	}
+	produceDouble(mTrackerCurrent[t], c, 1, "A");
 }

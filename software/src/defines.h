@@ -1,6 +1,7 @@
 #ifndef DEFINES_H
 #define DEFINES_H
 
+#include <QList>
 #include <QString>
 #include <qnumeric.h>
 
@@ -81,6 +82,7 @@ struct DeviceInfo
 	quint16 immediateControlModel; // What model to use for control, 123/704
 	quint16 trackerModelOffset;
 	int numberOfTrackers;
+	QList<quint16> sunspecModels; // All model ids found during detection, for diagnostics
 	double powerLimitScale;
 	// Scale factors of model 701. These never change, so they are read once
 	// during detection and kept out of the periodic read window. The block

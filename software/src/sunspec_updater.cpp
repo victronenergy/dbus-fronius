@@ -1,5 +1,6 @@
 #include <qnumeric.h>
 #include <QTimer>
+#include <QStringList>
 #include "products.h"
 #include "froniussolar_api.h"
 #include "data_processor.h"
@@ -39,7 +40,8 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	mLimiter(limiter),
 	mLimiterRedetectTimer(new QTimer(this)),
 	mLimiterRedetectRequested(false),
-	mLimiterDetected(false)
+	mLimiterDetected(false),
+	mTrackerInfoLogged(false)
 {
 	Q_ASSERT(inverter != 0);
 	connectModbusClient();
@@ -72,6 +74,7 @@ SunspecUpdater::SunspecUpdater(BaseLimiter *limiter, Inverter *inverter, Inverte
 	onPowerLimitTimeoutChanged();
 
 	mUpdaters.append(this);
+	logInverterInfo();
 }
 
 SunspecUpdater::~SunspecUpdater()
@@ -93,15 +96,120 @@ SunspecUpdater::~SunspecUpdater()
 // Tms, Tmp, DCSt, DCEvt). That is 20 * n - 1 registers, 119 for the maximum of
 // 6 trackers.
 //
-// Offsets below are relative to the start of this window: DCV_SF and DCW_SF are
-// 0 and 1, and tracker i has DCV at 20 * i + 17 and DCW at 20 * i + 18.
+// SMA also publishes the tracker current: DCA at offset 9 of each tracker block,
+// scaled by DCA_SF at offset 2. For SMA the window therefore starts at DCA_SF
+// and covers all 20 * n registers, 120 for 6 trackers. DCSt is not implemented
+// by SMA and is not published, it is only reported in the diagnostics where it
+// happens to fall inside the window. An SMA with a single tracker is handled
+// like the other manufacturers.
+//
+// Offsets used below are relative to the start of the window. For the other
+// manufacturers DCV_SF and DCW_SF are 0 and 1, and tracker i has DCV at
+// 20 * i + 17 and DCW at 20 * i + 18. For SMA DCA_SF, DCV_SF and DCW_SF are 0,
+// 1 and 2, and tracker i has DCA, DCV and DCW at 20 * i + 17, 18 and 19.
+//
+// The readers below take model offsets (relative to the model ID register) and
+// convert them with trackerIndex: the scale factors are at 2, 3 and 4 (DCA_SF,
+// DCV_SF, DCW_SF), tracker i's block starts at 10 + 20 * i, and in it DCA, DCV,
+// DCW are at 9, 10, 11 and DCSt at 17.
 static const quint16 TrackerReadOffset = 3;
-static const int TrackerVoltageScaleOffset = 0;
-static const int TrackerPowerScaleOffset = 1;
+static const quint16 SmaTrackerReadOffset = 2;
 
-static quint16 trackerReadCount(int numberOfTrackers)
+static bool readsTrackerCurrent(const DeviceInfo &deviceInfo)
 {
-	return static_cast<quint16>(20 * numberOfTrackers - 1);
+	return deviceInfo.productId == VE_PROD_ID_PV_INVERTER_SMA && deviceInfo.numberOfTrackers > 1;
+}
+
+// Model offset of the first register of the tracker read window
+static quint16 trackerReadOffset(const DeviceInfo &deviceInfo)
+{
+	return readsTrackerCurrent(deviceInfo) ? SmaTrackerReadOffset : TrackerReadOffset;
+}
+
+static quint16 trackerReadCount(const DeviceInfo &deviceInfo)
+{
+	int count = 20 * deviceInfo.numberOfTrackers;
+	if (!readsTrackerCurrent(deviceInfo))
+		--count; // Without DCA the window ends at the DCW of the last tracker
+	return static_cast<quint16>(count);
+}
+
+// Index in the tracker read window of the register at a model offset
+static int trackerIndex(const DeviceInfo &deviceInfo, int modelOffset)
+{
+	return modelOffset - trackerReadOffset(deviceInfo);
+}
+
+// The register at modelOffset, scaled by the scale factor at scaleOffset.
+// getScaledValue yields NaN for a 0xFFFF value or a 0x8000 scale factor, both
+// meaning "not implemented" in SunSpec.
+static double trackerValue(const QVector<quint16> &values, const DeviceInfo &deviceInfo,
+	int modelOffset, int scaleOffset)
+{
+	return getScaledValue(values, trackerIndex(deviceInfo, modelOffset), 1,
+		trackerIndex(deviceInfo, scaleOffset), false);
+}
+
+static QString trackerText(double value)
+{
+	return qIsFinite(value) ? QString::number(value) : QString("n/a");
+}
+
+// Logs what was recognised. Deliberately without serial number or address.
+void SunspecUpdater::logInverterInfo()
+{
+	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
+	if (deviceInfo.productId != VE_PROD_ID_PV_INVERTER_SMA)
+		return;
+	QStringList models;
+	for (quint16 model: deviceInfo.sunspecModels)
+		models.append(QString::number(model));
+	qInfo().noquote() << "Recognised" << deviceInfo.productName
+		<< "firmware" << deviceInfo.firmwareVersion;
+	qInfo().noquote() << "SunSpec models:" << models.join(",");
+}
+
+// Diagnostics for the SMA trackers. The layout is logged once per connection,
+// together with the first readings. Later readings are only logged in debug
+// mode, so that eg night-time readings do not fill the log.
+void SunspecUpdater::logSmaTrackers(const QVector<quint16> &values)
+{
+	const DeviceInfo &deviceInfo = mInverter->deviceInfo();
+	const int modelBase = deviceInfo.trackerModelOffset; // Absolute register of the model
+	const bool firstRead = !mTrackerInfoLogged;
+	mTrackerInfoLogged = true;
+	if (firstRead) {
+		qInfo().noquote() << QString("SMA model 160 at register %1: %2 trackers, read %3 registers from %4")
+			.arg(modelBase).arg(deviceInfo.numberOfTrackers)
+			.arg(trackerReadCount(deviceInfo)).arg(modelBase + trackerReadOffset(deviceInfo));
+		qInfo().noquote() << QString("SMA scale factors, multiplier (n/a = not implemented): DCA %1, DCV %2, DCW %3")
+			.arg(trackerText(getScale(values, trackerIndex(deviceInfo, 2))))
+			.arg(trackerText(getScale(values, trackerIndex(deviceInfo, 3))))
+			.arg(trackerText(getScale(values, trackerIndex(deviceInfo, 4))));
+	}
+	for (int i=0; i < deviceInfo.numberOfTrackers; ++i) {
+		const int block = 10 + 20 * i; // Model offset of the tracker block
+		if (firstRead) {
+			QString dcSt = QString("DCSt %1 not read").arg(modelBase + block + 17);
+			if (trackerIndex(deviceInfo, block + 17) < values.size()) {
+				const quint16 raw = values[trackerIndex(deviceInfo, block + 17)];
+				dcSt = QString("DCSt %1 = %2").arg(modelBase + block + 17)
+					.arg(raw == 0xFFFF ? QString("0xFFFF (not implemented, not published)") : QString::number(raw));
+			}
+			qInfo().noquote() << QString("SMA tracker %1 registers %2-%3: DCA %4, DCV %5, DCW %6, %7")
+				.arg(i).arg(modelBase + block).arg(modelBase + block + 19)
+				.arg(modelBase + block + 9).arg(modelBase + block + 10).arg(modelBase + block + 11)
+				.arg(dcSt);
+		}
+		const QString readings = QString("SMA tracker %1: I=%2 A, V=%3 V, P=%4 W").arg(i)
+			.arg(trackerText(trackerValue(values, deviceInfo, block + 9, 2)))
+			.arg(trackerText(trackerValue(values, deviceInfo, block + 10, 3)))
+			.arg(trackerText(trackerValue(values, deviceInfo, block + 11, 4)));
+		if (firstRead)
+			qInfo().noquote() << readings;
+		else
+			qDebug().noquote() << readings;
+	}
 }
 
 void SunspecUpdater::startNextAction(ModbusState state)
@@ -117,8 +225,8 @@ void SunspecUpdater::startNextAction(ModbusState state)
 		readPhaseData();
 		break;
 	case ReadTrackerData:
-		readHoldingRegisters(deviceInfo.trackerModelOffset + TrackerReadOffset,
-			trackerReadCount(deviceInfo.numberOfTrackers));
+		readHoldingRegisters(deviceInfo.trackerModelOffset + trackerReadOffset(deviceInfo),
+			trackerReadCount(deviceInfo));
 		break;
 	case WritePowerLimit:
 	{
@@ -276,6 +384,14 @@ void SunspecUpdater::onReadCompleted()
 	reply->deleteLater();
 	if (!takePendingReply(reply))
 		return;
+	// Once per error streak, the retries would otherwise fill the log
+	if (mCurrentState == ReadTrackerData && reply->error() != ModbusReply::NoException &&
+			mRetryCount == 0 && readsTrackerCurrent(mInverter->deviceInfo())) {
+		const DeviceInfo &deviceInfo = mInverter->deviceInfo();
+		qWarning() << "SMA tracker read failed, modbus error" << reply->error() << "for"
+			<< trackerReadCount(deviceInfo) << "registers from"
+			<< deviceInfo.trackerModelOffset + trackerReadOffset(deviceInfo);
+	}
 	if (!handleModbusError(reply))
 		return;
 
@@ -333,15 +449,17 @@ void SunspecUpdater::onReadCompleted()
 	case ReadTrackerData:
 	{
 		const DeviceInfo &deviceInfo = mInverter->deviceInfo();
-		if (values.size() == trackerReadCount(deviceInfo.numberOfTrackers)) {
+		if (values.size() == trackerReadCount(deviceInfo)) {
 			for (int i=0; i < deviceInfo.numberOfTrackers; ++i) {
-				// getScaledValue yields NaN for a 0xFFFF value or a 0x8000
-				// scale factor, both meaning "not implemented" in SunSpec.
-				mInverter->setTrackerVoltage(i,
-					getScaledValue(values, 20 * i + 17, 1, TrackerVoltageScaleOffset, false));
-				mInverter->setTrackerPower(i,
-					getScaledValue(values, 20 * i + 18, 1, TrackerPowerScaleOffset, false));
+				// Model offsets within tracker i's block, see above
+				const int block = 10 + 20 * i;
+				if (readsTrackerCurrent(deviceInfo))
+					mInverter->setTrackerCurrent(i, trackerValue(values, deviceInfo, block + 9, 2));
+				mInverter->setTrackerVoltage(i, trackerValue(values, deviceInfo, block + 10, 3));
+				mInverter->setTrackerPower(i, trackerValue(values, deviceInfo, block + 11, 4));
 			}
+			if (readsTrackerCurrent(deviceInfo))
+				logSmaTrackers(values);
 		}
 		nextState = nextStateAfterRead();
 		break;

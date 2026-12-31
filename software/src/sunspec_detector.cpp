@@ -113,6 +113,8 @@ void SunspecDetector::onFinished()
 		quint16 modelId = values[0];
 		quint16 modelSize = values[1] + 2;
 		quint16 nextModel = di->currentRegister + modelSize;
+		if (modelId != 0xFFFF) // Not the end marker
+			di->di.sunspecModels.append(modelId); // For diagnostics
 		switch (modelId) {
 		case 1:
 			// SolarEdge breaks the spec by having multiple device definitions
@@ -171,6 +173,10 @@ void SunspecDetector::onFinished()
 			requestNextContent(di, modelId, nextModel, 1, 23);
 			return;
 		case 160: // Multiple trackers, up to 6
+			// Only SMA is warned about, the tracker count is capped for all.
+			if ((modelSize - 8) / 20 > 6 && di->di.productId == VE_PROD_ID_PV_INVERTER_SMA)
+				qWarning() << "SMA reports" << (modelSize - 8) / 20
+					<< "trackers in model 160, only the first 6 are published";
 			di->di.numberOfTrackers = qMin(6, (modelSize - 8) / 20);
 			di->di.trackerModelOffset = di->currentRegister;
 			// The scale factors are deliberately not fetched here. They are not
