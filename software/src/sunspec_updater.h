@@ -136,6 +136,10 @@ private:
 
 	void handleError();
 
+	void logInverterInfo();
+
+	void logSmaTrackers(const QVector<quint16> &values);
+
 	Inverter *mInverter;
 	InverterSettings *mSettings;
 	Settings *mGlobalSettings;
@@ -161,6 +165,7 @@ private:
 	QTimer *mLimiterRedetectTimer;
 	bool mLimiterRedetectRequested;
 	bool mLimiterDetected;
+	bool mTrackerInfoLogged; // The SMA tracker layout is logged once per connection
 };
 
 class FroniusSunspecUpdater : public SunspecUpdater

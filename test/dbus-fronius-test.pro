@@ -29,6 +29,7 @@ VELIB_INC = $$EXTDIR/velib/inc/velib/qt
 VELIB_SRC = $$EXTDIR/velib/src/qt
 
 include($$EXTDIR/veutil/veutil.pri)
+include($$EXTDIR/libpowerguard/veutil/src/powerguard.pri)
 include($$SRCDIR/qhttp/qhttp.pri)
 
 INCLUDEPATH += \
@@ -36,6 +37,7 @@ INCLUDEPATH += \
     $$EXTDIR/googletest/include \
     $$EXTDIR/googletest \
     $$EXTDIR/qthttp/src/qhttp \
+    $$SRCDIR/modbus_tcp_client \
     $$SRCDIR
 
 HEADERS += \
@@ -47,6 +49,13 @@ HEADERS += \
     $$SRCDIR/fronius_device_info.h \
     $$SRCDIR/ve_qitem_consumer.h \
     $$SRCDIR/ve_service.h \
+    $$SRCDIR/abstract_detector.h \
+    $$SRCDIR/settings.h \
+    $$SRCDIR/sunspec_detector.h \
+    $$SRCDIR/sunspec_updater.h \
+    $$SRCDIR/modbus_tcp_client/modbus_tcp_client.h \
+    $$SRCDIR/modbus_tcp_client/modbus_reply.h \
+    $$SRCDIR/modbus_tcp_client/modbus_client.h \
     src/fronius_solar_api_test.h \
     src/test_helper.h \
     src/dbus_inverter_bridge_test.h \
@@ -58,6 +67,14 @@ SOURCES += \
     $$SRCDIR/power_info.cpp \
     $$SRCDIR/inverter_settings.cpp \
     $$SRCDIR/data_processor.cpp \
+    $$SRCDIR/abstract_detector.cpp \
+    $$SRCDIR/settings.cpp \
+    $$SRCDIR/sunspec_detector.cpp \
+    $$SRCDIR/sunspec_updater.cpp \
+    $$SRCDIR/sunspec_tools.cpp \
+    $$SRCDIR/modbus_tcp_client/modbus_tcp_client.cpp \
+    $$SRCDIR/modbus_tcp_client/modbus_reply.cpp \
+    $$SRCDIR/modbus_tcp_client/modbus_client.cpp \
     $$SRCDIR/fronius_device_info.cpp \
     $$SRCDIR/ve_qitem_consumer.cpp \
     $$SRCDIR/ve_service.cpp \
@@ -66,7 +83,8 @@ SOURCES += \
     src/dbus_inverter_bridge_test.cpp \
     src/fronius_solar_api_test.cpp \
     src/test_helper.cpp \
-    src/data_processor_test.cpp
+    src/data_processor_test.cpp \
+    src/sunspec_tracker_test.cpp
 
 OTHER_FILES += \
     src/fronius_sim/app.py \

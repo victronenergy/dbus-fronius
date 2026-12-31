@@ -90,6 +90,9 @@ public:
 
 	void setTrackerPower(int t, double p);
 
+	// SMA only, the current is not published for other inverters
+	void setTrackerCurrent(int t, double c);
+
 signals:
 	void customNameChanged();
 
@@ -124,6 +127,7 @@ private:
 	// Tracker voltage/power
 	QList<VeQItem *> mTrackerVoltage;
 	QList<VeQItem *> mTrackerPower;
+	QList<VeQItem *> mTrackerCurrent;
 };
 
 #endif // INVERTER_H

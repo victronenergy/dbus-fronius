@@ -80,6 +80,35 @@ necessary to change the config in the PV Inverter to that unit ID.
 More information in the CCGX manual, section PV Inverter monitoring, as well as the PV Inverter
 manuals linked from there.
 
+## Tracker (MPPT) values
+
+SunSpec inverters that implement model 160 (multiple MPPT inverter extension)
+publish up to 6 trackers on D-Bus: `/Pv/<n>/V` (DC voltage, V), `/Pv/<n>/P`
+(DC power, W) and `/Pv/<n>/I` (DC current, A). `/Pv/<n>/I` is published for SMA
+inverters with more than one tracker only, all others publish V and P. The number of
+trackers is taken from the model, tracker data is read with the rest of the
+inverter data on every update.
+
+Registers used, as offsets from the model ID register:
+ * DCA_SF (2), DCV_SF (3) and DCW_SF (4): scale factors.
+ * Tracker n has its block at 10 + 20 * n: DCA at +9, DCV at +10, DCW at +11.
+ * DCSt (+17) is not implemented by SMA and is not published. It is only
+   reported in the diagnostics where it is inside the read window.
+
+The read window is 20 * n registers from DCA_SF for SMA with more than one
+tracker, and 20 * n - 1 registers from DCV_SF otherwise.
+
+Values that are not implemented (0xFFFF, or a 0x8000 scale factor) are not
+published: the D-Bus item has no value.
+
+Diagnostics: an SMA inverter logs once per connection the recognised product
+and the SunSpec model ids found, and with more than one tracker also the register
+layout of the trackers and their first readings. Start with `-d`/`--debug` to log the readings of every update
+(`SMA tracker n: I=..., V=..., P=...`).
+
+The current gui-v2 does not show the trackers on the PV inverter page. They are
+available on D-Bus and MQTT only.
+
 Sunspec quirks & more compatibility details
 --------------
 
@@ -114,6 +143,8 @@ start `test/src/fronius_sim/app.py`, which simulates the Solar API on port 8080.
 
 `test/src/sunspec_sim/sunspec_sim.py` simulates a SunSpec PV inverter over
 Modbus TCP on port 1502, for testing by hand. It needs pymodbus 3.16.
+`test/src/sunspec_tracker_test.cpp` runs the SunSpec detector and updater against
+an in-process mock Modbus server, and checks the tracker values (`/Pv/<n>/V`, `/I`, `/P`).
 `--manufacturer` sets the manufacturer, `--quirk` adds misbehaviours of
 real inverters; see `--help`. Victron developers: the skill
 test-in-venus-container in victronenergy/venus-ai (internal) runs it
